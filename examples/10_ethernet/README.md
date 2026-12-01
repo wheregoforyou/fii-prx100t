@@ -4,6 +4,8 @@
 > 目标：PC 用 raw socket 发一帧以太网帧 → 板子收到后校验 CRC →
 > 把源/目的 MAC 互换、帧内容最后一个字节 +1、重算 CRC → 发回 PC。
 > 同时支持 SMI（MDIO）读写 PHY 寄存器。
+>
+> **👉 人工测试步骤见 [TESTING.md](TESTING.md)（照着做 1 分钟就能确认功能）**
 
 ---
 

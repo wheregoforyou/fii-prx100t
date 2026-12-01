@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<webTalkData  fileName='usage_statistics_webtalk.xml'  majorVersion='1' minorVersion='0' timeStamp='Tue Dec  1 11:46:22 2026'>
+<section name="__ROOT__" level="0" order="1" description="">
+ <section name="software_version_and_target_device" level="1" order="1" description="">
+  <keyValuePair key="beta" value="FALSE" description="" />
+  <keyValuePair key="build_version" value="3064766" description="" />
+  <keyValuePair key="date_generated" value="Tue Dec  1 11:46:22 2026" description="" />
+  <keyValuePair key="os_platform" value="WIN64" description="" />
+  <keyValuePair key="product_version" value="Vivado v2020.2 (64-bit)" description="" />
+  <keyValuePair key="project_id" value="d303cea73e4d42dcb0be3eb1b3dd2830" description="" />
+  <keyValuePair key="project_iteration" value="1" description="" />
+  <keyValuePair key="random_id" value="b640afff3e845c7f9a683e27248044ed" description="" />
+  <keyValuePair key="registration_id" value="b640afff3e845c7f9a683e27248044ed" description="" />
+  <keyValuePair key="route_design" value="TRUE" description="" />
+  <keyValuePair key="target_device" value="xc7a100t" description="" />
+  <keyValuePair key="target_family" value="artix7" description="" />
+  <keyValuePair key="target_package" value="fgg676" description="" />
+  <keyValuePair key="target_speed" value="-2" description="" />
+  <keyValuePair key="tool_flow" value="Vivado" description="" />
+ </section>
+ <section name="user_environment" level="1" order="2" description="">
+  <keyValuePair key="cpu_name" value="Intel(R) Core(TM) i7-9700F CPU @ 3.00GHz" description="" />
+  <keyValuePair key="cpu_speed" value="3000 MHz" description="" />
+  <keyValuePair key="os_name" value="Windows Server 2016 or Windows 10" description="" />
+  <keyValuePair key="os_release" value="major release  (build 9200)" description="" />
+  <keyValuePair key="system_ram" value="17.000 GB" description="" />
+  <keyValuePair key="total_processors" value="1" description="" />
+ </section>
+ <section name="synthesis" level="1" order="3" description="">
+  <section name="command_line_options" level="2" order="1" description="">
+   <keyValuePair key="-assert" value="default::[not_specified]" description="" />
+   <keyValuePair key="-bufg" value="default::12" description="" />
+   <keyValuePair key="-cascade_dsp" value="default::auto" description="" />
+   <keyValuePair key="-constrset" value="default::[not_specified]" description="" />
+   <keyValuePair key="-control_set_opt_threshold" value="default::auto" description="" />
+   <keyValuePair key="-debug_log" value="default::[not_specified]" description="" />
+   <keyValuePair key="-directive" value="default::default" description="" />
+   <keyValuePair key="-fanout_limit" value="default::10000" description="" />
+   <keyValuePair key="-flatten_hierarchy" value="default::rebuilt" description="" />
+   <keyValuePair key="-fsm_extraction" value="default::auto" description="" />
+   <keyValuePair key="-gated_clock_conversion" value="default::off" description="" />
+   <keyValuePair key="-generic" value="default::[not_specified]" description="" />
+   <keyValuePair key="-include_dirs" value="default::[not_specified]" description="" />
+   <keyValuePair key="-keep_equivalent_registers" value="default::[not_specified]" description="" />
+   <keyValuePair key="-lint" value="default::[not_specified]" description="" />
+   <keyValuePair key="-max_bram" value="default::-1" description="" />
+   <keyValuePair key="-max_bram_cascade_height" value="default::-1" description="" />
+   <keyValuePair key="-max_dsp" value="default::-1" description="" />
+   <keyValuePair key="-max_uram" value="default::-1" description="" />
+   <keyValuePair key="-max_uram_cascade_height" value="default::-1" description="" />
+   <keyValuePair key="-mode" value="default::default" description="" />
+   <keyValuePair key="-name" value="default::[not_specified]" description="" />
+   <keyValuePair key="-no_lc" value="default::[not_specified]" description="" />
+   <keyValuePair key="-no_srlextract" value="default::[not_specified]" description="" />
+   <keyValuePair key="-no_timing_driven" value="default::[not_specified]" description="" />
+   <keyValuePair key="-os" value="default::[not_specified]" description="" />
+   <keyValuePair key="-part" value="xc7a100tfgg676-2" description="" />
+   <keyValuePair key="-resource_sharing" value="default::auto" description="" />
+   <keyValuePair key="-retiming" value="default::[not_specified]" description="" />
+   <keyValuePair key="-rtl" value="default::[not_specified]" description="" />
+   <keyValuePair key="-rtl_skip_constraints" value="default::[not_specified]" description="" />
+   <keyValuePair key="-rtl_skip_ip" value="default::[not_specified]" description="" />
+   <keyValuePair key="-seu_protect" value="default::none" description="" />
+   <keyValuePair key="-sfcu" value="default::[not_specified]" description="" />
+   <keyValuePair key="-shreg_min_size" value="default::3" description="" />
+   <keyValuePair key="-top" value="eth_top" description="" />
+   <keyValuePair key="-verilog_define" value="default::[not_specified]" description="" />
+  </section>
+  <section name="usage" level="2" order="2" description="">
+   <keyValuePair key="elapsed" value="00:01:02s" description="" />
+   <keyValuePair key="hls_ip" value="0" description="" />
+   <keyValuePair key="memory_gain" value="236.266MB" description="" />
+   <keyValuePair key="memory_peak" value="1358.047MB" description="" />
+  </section>
+ </section>
+ <section name="unisim_transformation" level="1" order="4" description="">
+  <section name="post_unisim_transformation" level="2" order="1" description="">
+   <keyValuePair key="bufg" value="2" description="" />
+   <keyValuePair key="carry4" value="30" description="" />
+   <keyValuePair key="fdce" value="655" description="" />
+   <keyValuePair key="fdpe" value="80" description="" />
+   <keyValuePair key="fdre" value="2049" description="" />
+   <keyValuePair key="gnd" value="8" description="" />
+   <keyValuePair key="ibuf" value="9" description="" />
+   <keyValuePair key="iddr" value="5" description="" />
+   <keyValuePair key="lut1" value="34" description="" />
+   <keyValuePair key="lut2" value="94" description="" />
+   <keyValuePair key="lut3" value="118" description="" />
+   <keyValuePair key="lut4" value="166" description="" />
+   <keyValuePair key="lut5" value="105" description="" />
+   <keyValuePair key="lut6" value="1029" description="" />
+   <keyValuePair key="mmcme2_adv" value="1" description="" />
+   <keyValuePair key="muxf7" value="272" description="" />
+   <keyValuePair key="muxf8" value="135" description="" />
+   <keyValuePair key="obuf" value="17" description="" />
+   <keyValuePair key="obuft" value="1" description="" />
+   <keyValuePair key="oddr" value="6" description="" />
+   <keyValuePair key="ramd32" value="6" description="" />
+   <keyValuePair key="rams32" value="2" description="" />
+   <keyValuePair key="srl16e" value="1" description="" />
+   <keyValuePair key="vcc" value="9" description="" />
+  </section>
+  <section name="pre_unisim_transformation" level="2" order="2" description="">
+   <keyValuePair key="bufg" value="2" description="" />
+   <keyValuePair key="carry4" value="30" description="" />
+   <keyValuePair key="fdce" value="655" description="" />
+   <keyValuePair key="fdpe" value="80" description="" />
+   <keyValuePair key="fdre" value="2049" description="" />
+   <keyValuePair key="gnd" value="7" description="" />
+   <keyValuePair key="ibuf" value="8" description="" />
+   <keyValuePair key="iddr" value="5" description="" />
+   <keyValuePair key="iobuf" value="1" description="" />
+   <keyValuePair key="lut1" value="34" description="" />
+   <keyValuePair key="lut2" value="94" description="" />
+   <keyValuePair key="lut3" value="118" description="" />
+   <keyValuePair key="lut4" value="166" description="" />
+   <keyValuePair key="lut5" value="105" description="" />
+   <keyValuePair key="lut6" value="1029" description="" />
+   <keyValuePair key="mmcme2_base" value="1" description="" />
+   <keyValuePair key="muxf7" value="272" description="" />
+   <keyValuePair key="muxf8" value="135" description="" />
+   <keyValuePair key="obuf" value="17" description="" />
+   <keyValuePair key="oddr" value="6" description="" />
+   <keyValuePair key="ram32m" value="1" description="" />
+   <keyValuePair key="srl16e" value="1" description="" />
+   <keyValuePair key="vcc" value="8" description="" />
+  </section>
+ </section>
+ <section name="vivado_usage" level="1" order="5" description="">
+  <section name="project_data" level="2" order="1" description="">
+   <keyValuePair key="constraintsetcount" value="1" description="" />
+   <keyValuePair key="core_container" value="false" description="" />
+   <keyValuePair key="currentimplrun" value="impl_1" description="" />
+   <keyValuePair key="currentsynthesisrun" value="synth_1" description="" />
+   <keyValuePair key="default_library" value="xil_defaultlib" description="" />
+   <keyValuePair key="designmode" value="RTL" description="" />
+   <keyValuePair key="export_simulation_activehdl" value="0" description="" />
+   <keyValuePair key="export_simulation_ies" value="0" description="" />
+   <keyValuePair key="export_simulation_modelsim" value="0" description="" />
+   <keyValuePair key="export_simulation_questa" value="0" description="" />
+   <keyValuePair key="export_simulation_riviera" value="0" description="" />
+   <keyValuePair key="export_simulation_vcs" value="0" description="" />
+   <keyValuePair key="export_simulation_xsim" value="0" description="" />
+   <keyValuePair key="implstrategy" value="Vivado Implementation Defaults" description="" />
+   <keyValuePair key="launch_simulation_activehdl" value="0" description="" />
+   <keyValuePair key="launch_simulation_ies" value="0" description="" />
+   <keyValuePair key="launch_simulation_modelsim" value="0" description="" />
+   <keyValuePair key="launch_simulation_questa" value="0" description="" />
+   <keyValuePair key="launch_simulation_riviera" value="0" description="" />
+   <keyValuePair key="launch_simulation_vcs" value="0" description="" />
+   <keyValuePair key="launch_simulation_xsim" value="0" description="" />
+   <keyValuePair key="simulator_language" value="Mixed" description="" />
+   <keyValuePair key="srcsetcount" value="10" description="" />
+   <keyValuePair key="synthesisstrategy" value="Vivado Synthesis Defaults" description="" />
+   <keyValuePair key="target_language" value="Verilog" description="" />
+   <keyValuePair key="target_simulator" value="XSim" description="" />
+   <keyValuePair key="totalimplruns" value="1" description="" />
+   <keyValuePair key="totalsynthesisruns" value="1" description="" />
+  </section>
+ </section>
+</section>
+</webTalkData>
