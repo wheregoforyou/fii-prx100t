@@ -267,22 +267,31 @@ class EthTest:
         读诊断计数器（1G 排查用）
 
         phy_freq_1ms: 最近 1ms 内 phy_clk 的周期数
-                      ≈125000 → 125MHz 正常；≈25000 → 还停在 25MHz
+                      100M 时应 ≈25000（25MHz）；1G 时应 ≈125000（125MHz）
         rx_byte_cnt : 累计收到的有效字节数（0 = 根本没有数据进来）
         """
         r = self._uart(bytes([CMD_DIAG]), 8, timeout=3.0)
         phy_freq = int.from_bytes(r[0:4], "big")
         byte_cnt = int.from_bytes(r[4:8], "big")
         mhz = phy_freq / 1000.0
+
+        # 按当前配置的速率判断是否正常
+        try:
+            spd = self._uart(bytes([CMD_GET_SPEED]), 1)[0]
+            expect = 125000 if spd == SPEED_1G else 25000
+            expect_name = "125MHz(1G)" if spd == SPEED_1G else "25MHz(100M)"
+        except Exception:
+            expect, expect_name = None, "?"
+
         print(f"  phy_clk : {phy_freq} 周期/ms  →  约 {mhz:.1f} MHz")
         if phy_freq == 0:
             print("            ⚠ phy_clk 完全没动 → 时钟或 BUFGMUX 有问题")
-        elif 110_000 <= phy_freq <= 140_000:
-            print("            ✅ 125MHz 正常")
-        elif 20_000 <= phy_freq <= 30_000:
-            print("            ❌ 还是 25MHz → BUFGMUX 没切过去")
+        elif expect is not None and abs(phy_freq - expect) <= expect // 10:
+            print(f"            ✅ 与当前配置吻合（{expect_name}）")
+        elif expect is not None:
+            print(f"            ❌ 与当前配置不符（期望 {expect_name} → ≈{expect}）")
         else:
-            print("            ⚠ 频率异常")
+            print("            （未能读取速率设置，无法判断）")
         print(f"  RX 字节 : {byte_cnt}  ('0' 表示 RGMII 侧一个字节都没收到)")
         return {"phy_freq_1ms": phy_freq, "rx_byte_cnt": byte_cnt, "phy_mhz": mhz}
 
