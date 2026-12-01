@@ -38,7 +38,7 @@ module mdio_master #(
     localparam S_END  = 2'd2;
 
     reg [1:0]  state;
-    reg [3:0]  div_cnt;
+    reg [7:0]  div_cnt;      // ★ 位宽要能装下 2*DIV-1（MDIO_DIV=25 → 49）
     reg [6:0]  bit_idx;                // 0..63，0 = 帧头 bit63
     reg [63:0] sh;                     // 移位寄存器
     reg [15:0] sh_in;
@@ -67,7 +67,7 @@ module mdio_master #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state    <= S_IDLE;
-            div_cnt  <= 4'd0;
+            div_cnt  <= 8'd0;
             mdc      <= 1'b0;
             bit_idx  <= 7'd0;
             mdio_out <= 1'b1;
@@ -81,14 +81,14 @@ module mdio_master #(
 
             // MDC 分频：div_cnt 0..2DIV-1，后半周期 mdc=1
             if (div_cnt == (2*DIV - 1))
-                div_cnt <= 4'd0;
+                div_cnt <= 8'd0;
             else
                 div_cnt <= div_cnt + 1'b1;
             mdc <= (div_cnt >= DIV);
 
             case (state)
                 S_IDLE: begin
-                    div_cnt  <= 4'd0;
+                    div_cnt  <= 8'd0;
                     mdc      <= 1'b0;
                     if (start) begin
                         sh       <= frame;

@@ -231,7 +231,53 @@ eth> check("../frames/test60.txt")
 
 ---
 
-## 七、测试记录（自己填）
+## 七、双速率与 EEPROM 验证（2026-12-01 新增）
+
+```text
+eth> get_speed()                  # 读当前速率设置（0=100M, 1=1000M）
+eth> eeprom_read(0)               # 直接看 EEPROM[0] 原始值
+eth> link_status()                # 链路状态
+```
+
+### 切到 1000M
+
+```text
+eth> set_speed(1000)              # 写 EEPROM（掉电保存）+ 重新初始化 PHY
+# 等 10 秒左右，PC 网卡会重新协商到 1000 Mbps
+eth> link_status()
+eth> check("../frames/test60.txt")
+```
+
+> ⚠️ **当前版本 1G 数据通路尚未打通**：链路能协商到 1000M（`link_status` 能看到），
+> 但板子收不到帧。原因是 RTL8211E 的 RGMII 接收延迟由硬件 strap 决定、
+> 软件改不了，1G 下采样点不对。**100M 是完全正常的。**
+> 修复需要加 IDELAY 或相移时钟，属于后续工作。
+
+### 切回 100M
+
+```text
+eth> set_speed(100)
+# 等 10 秒，链路回到 100 Mbps
+eth> check("../frames/test60.txt")     # 应 PASS
+```
+
+### EEPROM 任意字节读写（验证掉电保存）
+
+```text
+eth> eeprom_write(0x10, 0x5A)     # 写
+eth> eeprom_read(0x10)            # 读回 0x5A
+```
+断电重启后再 `eeprom_read(0x10)`，值仍是 `0x5A` 就说明掉电保存成功。
+
+### 注意
+
+- 切速率时链路会断开重连，**10 秒内不要测试收发**
+- 速率设置存在 EEPROM[0]：`0x01` = 1G，其他值 = 100M
+- 新 EEPROM 默认是 `0xFF` → 启动按 **100M**
+
+---
+
+## 八、测试记录（自己填）
 
 | 日期 | PHY ID | 链路速率 | 反射测试 | 备注 |
 |---|---|---|---|---|

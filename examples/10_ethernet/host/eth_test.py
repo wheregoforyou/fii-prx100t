@@ -27,7 +27,15 @@ CMD_SMI_WRITE = 0x11
 CMD_STATS     = 0x12
 CMD_CLR_STATS = 0x13
 CMD_PHY_RESET = 0x14
+CMD_GET_SPEED    = 0x15   # 读速率设置（EEPROM[0]）
+CMD_SET_SPEED    = 0x16   # 写速率设置
+CMD_EEPROM_READ  = 0x17   # 读 EEPROM 任意字节
+CMD_EEPROM_WRITE = 0x18   # 写 EEPROM 任意字节
+CMD_LINK_STATUS  = 0x19   # 读链路状态
 ACK           = 0xAA
+
+SPEED_100M = 0            # EEPROM[0] = 0x00
+SPEED_1G   = 1            # EEPROM[0] = 0x01
 
 PAGE = 64
 
@@ -198,6 +206,61 @@ class EthTest:
         self._uart(bytes([CMD_PHY_RESET]), 1, 5.0)
         print("  PHY 复位命令已发出")
 
+    # ── 速率 / EEPROM ────────────────────────────────────
+    @staticmethod
+    def speed_name(v: int) -> str:
+        return "1000M" if v == SPEED_1G else "100M"
+
+    def get_speed(self) -> int:
+        """读当前速率设置（0=100M, 1=1000M）"""
+        v = self._uart(bytes([CMD_GET_SPEED]), 1)[0]
+        print(f"  速率设置 = {self.speed_name(v)}   (EEPROM[0] = 0x{v:02X})")
+        return v
+
+    def set_speed(self, speed) -> int:
+        """
+        设速率并写入 EEPROM[0]（掉电保存），随后板子重新初始化 PHY
+
+        speed: 1000/'1g'/1  → 1000M
+               100/'100m'/0 → 100M
+        """
+        if isinstance(speed, str):
+            s = speed.strip().lower()
+            val = SPEED_1G if s in ("1000", "1000m", "1g", "gigabit", "1") else SPEED_100M
+        else:
+            val = SPEED_1G if int(speed) >= 1000 else SPEED_100M
+        r = self._uart(bytes([CMD_SET_SPEED, val]), 1, 10.0)
+        if r[0] != ACK:
+            raise RuntimeError(f"设置速率失败 ACK=0x{r[0]:02X}")
+        print(f"  已设为 {self.speed_name(val)}，写入 EEPROM 并重新初始化 PHY")
+        print("  （链路会断开重连，等 5~10 秒后网卡速率才会变）")
+        return val
+
+    def eeprom_read(self, addr: int) -> int:
+        """读 EEPROM 任意字节"""
+        v = self._uart(bytes([CMD_EEPROM_READ, addr & 0xFF]), 1)[0]
+        print(f"  EEPROM[0x{addr:02X}] = 0x{v:02X}")
+        return v
+
+    def eeprom_write(self, addr: int, val: int) -> None:
+        """写 EEPROM 任意字节（AT24C02，掉电保存）"""
+        r = self._uart(bytes([CMD_EEPROM_WRITE, addr & 0xFF, val & 0xFF]), 1, 10.0)
+        if r[0] != ACK:
+            raise RuntimeError(f"EEPROM 写失败 ACK=0x{r[0]:02X}")
+        print(f"  EEPROM[0x{addr:02X}] <- 0x{val & 0xFF:02X}  OK")
+
+    def link_status(self) -> dict:
+        """读链路状态（速率/链路/双工）"""
+        r = self._uart(bytes([CMD_LINK_STATUS]), 3)
+        st = {
+            "speed": "1000M" if (r[0] & 0x02) else "100M",
+            "link_up": bool(r[1] & 1),
+            "full_duplex": bool(r[2] & 1),
+        }
+        print(f"  链路: {st['speed']}  {'UP' if st['link_up'] else 'DOWN'}  "
+              f"{'全双工' if st['full_duplex'] else '半双工'}")
+        return st
+
     # ── 收发帧 ───────────────────────────────────────────
     def send_frame(self, data: bytes) -> None:
         """从网卡发一帧（不含 FCS，网卡硬件会自动补）"""
@@ -266,7 +329,19 @@ class EthTest:
 
         def cb(pkt):
             raw = bytes(pkt)
-            if raw == sent:          # 忽略本机发出的那帧
+            if raw == sent:                      # 忽略本机发出的那帧
+                return
+            # 只接受"我们这一帧的反射"：
+            #   ① 目的 MAC = 我们发出的源 MAC（MAC 已互换）
+            #   ② 长度一致
+            #   ③ 第 12 字节起到倒数第 2 字节完全相同（只有最后一个字节会 +1）
+            # 直连链路上 Windows 会周期性发组播，它们的反射也会"dst=本机"，
+            # 所以必须用③把它们排除掉。
+            if len(raw) != len(sent) or len(raw) < 14:
+                return
+            if raw[0:6] != sent[6:12]:
+                return
+            if raw[12:len(sent) - 1] != sent[12:len(sent) - 1]:
                 return
             got.append(raw)
             ev.set()
@@ -310,6 +385,53 @@ class EthTest:
 
         print()
         print("  结果: " + ("PASS ✓" if all_ok else "FAIL ✗"))
+        return all_ok
+
+    def test_speeds(self, frame_path: str, wait_s: float = 9.0) -> bool:
+        """
+        依次测 100M 和 1000M 两档速率（会写 EEPROM），最后恢复原来的设置
+
+        流程：读原设置 → 设 100M → 等链路 → 反射校验
+                            → 设 1000M → 等链路 → 反射校验
+                            → 恢复原设置
+        """
+        import time as _t
+        original = self.get_speed()
+        results = {}
+
+        for label, val in (("100M", SPEED_100M), ("1000M", SPEED_1G)):
+            print(f"\n{'='*52}")
+            print(f" 测试 {label}")
+            print(f"{'='*52}")
+            self.set_speed(val)
+            print(f"  等链路重新协商（{wait_s:.0f} 秒）...")
+            _t.sleep(wait_s)
+
+            ok = False
+            for attempt in (1, 2):
+                try:
+                    print(f"  第 {attempt} 次尝试反射校验")
+                    ok = self.reflect_test(frame_path, timeout=3.0)
+                    if ok:
+                        break
+                except Exception as exc:
+                    print(f"    失败: {exc}")
+                if attempt == 1:
+                    print("  再等 5 秒重试...")
+                    _t.sleep(5.0)
+            results[label] = ok
+
+        print(f"\n恢复原设置: {self.speed_name(original)}")
+        self.set_speed(original)
+
+        print("\n" + "=" * 52)
+        print(" 双速率测试结果")
+        print("=" * 52)
+        for label, ok in results.items():
+            print(f"  {label:<6} {'PASS ✓' if ok else 'FAIL ✗'}")
+        all_ok = all(results.values())
+        print(f"\n  总结: {'PASS' if all_ok else 'FAIL'}")
+        print("=" * 52)
         return all_ok
 
     # ── 自检 ─────────────────────────────────────────────
@@ -400,6 +522,31 @@ def clear_stats():
     return _t.clear_stats()
 
 
+def get_speed():
+    """读当前速率设置（0=100M, 1=1000M）"""
+    return _t.get_speed()
+
+
+def set_speed(speed):
+    """设置速率并写入 EEPROM（掉电保存）：set_speed(1000) 或 set_speed(100)"""
+    return _t.set_speed(speed)
+
+
+def eeprom_read(addr: int):
+    """读 EEPROM 任意字节"""
+    return _t.eeprom_read(addr)
+
+
+def eeprom_write(addr: int, val: int):
+    """写 EEPROM 任意字节"""
+    return _t.eeprom_write(addr, val)
+
+
+def link_status():
+    """读链路状态（速率/链路/双工）"""
+    return _t.link_status()
+
+
 def send_file(path: str) -> bytes:
     """从文件发一帧"""
     return _t.send_file(path)
@@ -432,6 +579,11 @@ def self_test() -> bool:
     return _t.self_test()
 
 
+def test_speeds(path: str = "../frames/test60.txt") -> bool:
+    """双速率测试：100M 和 1000M 各测一遍（会改 EEPROM，最后恢复原设置）"""
+    return _t.test_speeds(path)
+
+
 HELP = """\
 ──────────────── 以太网测试命令 ────────────────
 连接
@@ -447,6 +599,14 @@ SMI / 状态
   clear_stats()               统计清零
   phy_reset()                 重新初始化 PHY
 
+速率 / EEPROM
+  get_speed()                 读当前速率设置（EEPROM[0]）
+  set_speed(1000)             设为 1000M 并写 EEPROM（掉电保存）
+  set_speed(100)              设为 100M 并写 EEPROM
+  link_status()               读链路状态（速率/UP/双工）
+  eeprom_read(addr)           读 EEPROM 任意字节
+  eeprom_write(addr, val)     写 EEPROM 任意字节
+
 帧收发
   send_file("frames/test.txt")        从文件发一帧
   send_hex("FFFFFFFFFFFF 244BFE069D22 0800 4142")   直接发
@@ -454,7 +614,8 @@ SMI / 状态
   check("frames/test.txt")            ★ 发一帧并校验回环（核心）
 
 整体
-  self_test()                 完整自检
+  self_test()                 完整自检（当前速率）
+  test_speeds()               双速率测试：100M + 1000M 各测一遍
   help_eth()                  显示帮助
   exit()                      退出
 ────────────────────────────────────────────────"""
@@ -484,8 +645,11 @@ def interactive(frame_path: str | None = None) -> int:
         "close_all": close_all,
         "smi_read": smi_read, "smi_write": smi_write, "stats": stats,
         "clear_stats": clear_stats, "phy_reset": lambda: _t.phy_reset(),
+        "get_speed": get_speed, "set_speed": set_speed, "link_status": link_status,
+        "eeprom_read": eeprom_read, "eeprom_write": eeprom_write,
         "send_file": send_file, "send_hex": send_hex, "recv": recv,
         "check": check, "self_test": self_test, "hexdump": hexdump,
+        "test_speeds": test_speeds,
         "help_eth": help_eth, "exit": exit, "quit": exit,
     }
     import sys as _sys

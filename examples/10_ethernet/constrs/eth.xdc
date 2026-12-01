@@ -1,5 +1,5 @@
 # =============================================================================
-# 10_ethernet —— 引脚与时钟约束
+# 10_ethernet —— 引脚与时钟约束（1000M / 100M 双速率 + EEPROM 速率选择）
 # 板卡 FII-PRX100T / XC7A100T-2FGG676I
 # 依据：FII_PRX100T_DDR_V1.1_SCH_2020_0515.pdf + docs/pinout.md
 # =============================================================================
@@ -31,14 +31,20 @@ set_property -dict {PACKAGE_PIN J15  IOSTANDARD LVCMOS33} [get_ports {rgmii_rxd_
 set_property -dict {PACKAGE_PIN M14  IOSTANDARD LVCMOS33} [get_ports rgmii_rx_ctl_pin]
 set_property -dict {PACKAGE_PIN K21  IOSTANDARD LVCMOS33} [get_ports rgmii_rxc_pin]
 
-# PHY 送来的 25MHz 接收时钟（100M 模式下）
-create_clock -period 40.000 -name rgmii_rxc [get_ports rgmii_rxc_pin]
+# PHY 送来的接收时钟：100M 时 25MHz，1000M 时 125MHz。
+# 这里按最坏情况（125MHz）约束，100M 下自然满足。
+create_clock -period 8.000 -name rgmii_rxc [get_ports rgmii_rxc_pin]
 
 # ───────────────────── SMI（MDC/MDIO）─────────────────────
 set_property -dict {PACKAGE_PIN F22  IOSTANDARD LVCMOS33} [get_ports phy_mdc]
 set_property -dict {PACKAGE_PIN J20  IOSTANDARD LVCMOS33} [get_ports phy_mdio]
 # PHY 复位（低有效），G21 = nRST_RTL8211
 set_property -dict {PACKAGE_PIN G21  IOSTANDARD LVCMOS33} [get_ports phy_rst_n]
+
+# ─────────────── I2C EEPROM（AT24C02N，Bank 14，3.3V）───────────────
+# SCL/SDA 都需要外部上拉；FPGA 侧 SDA 开漏，额外打开内部弱上拉兜底。
+set_property -dict {PACKAGE_PIN R20  IOSTANDARD LVCMOS33 PULLUP true} [get_ports i2c_scl]
+set_property -dict {PACKAGE_PIN R21  IOSTANDARD LVCMOS33 PULLUP true} [get_ports i2c_sda]
 
 # ───────────────────────── LED ─────────────────────────
 set_property -dict {PACKAGE_PIN N17  IOSTANDARD LVCMOS33} [get_ports {led[0]}]
@@ -53,17 +59,35 @@ set_property -dict {PACKAGE_PIN N23  IOSTANDARD LVCMOS33} [get_ports {led[7]}]
 # =============================================================================
 # 时序约束说明
 # -----------------------------------------------------------------------------
-# 100M RGMII 时钟只有 25MHz（周期 40ns），时序非常宽松，这里只做基本约束：
-#   · TX 侧：数据由 ODDR 在 25MHz 时钟上发出，与 TXC 同源
-#   · RX 侧：数据由 PHY 用 RXC 发送，FPGA 用 IDDR 在 RXC 上采样
-# 先保证功能打通；需要更严谨时可补 set_output_delay / set_input_delay。
+# 时钟结构（u_clk_gen）：
+#   sys_clk 50MHz
+#     └ MMCM: VCO=1000MHz
+#          ├ CLKOUT0 = 125MHz → BUFG → clk125（控制域，固定）
+#          ├ CLKOUT1 =  25MHz → BUFG → clk25 （100M phy 时钟源）
+#          └ BUFGMUX(clk25, clk125, S=speed_1g) → phy 域时钟 phy_clk
+#
+# 控制域 clk125 与 phy_clk 之间只有同步过的跨域信号（2FF / toggle），
+# 所以按异步时钟组处理；phy_clk 统一按 125MHz（8ns）最坏情况约束，
+# 100M（25MHz）时自然满足。
+# RGMII RXC 是 PHY 送来的源同步时钟，与内部时钟异步。
 # =============================================================================
 
-# 25MHz 生成时钟（MMCM 输出经 BUFG）——让工具知道 clk_25m 来自 sys_clk
-create_generated_clock -name clk_25m -source [get_ports sys_clk] -divide_by 2 \
-    [get_pins {u_clk_25m/g_mmcm.u_bufg/O}]
+# 125MHz 生成时钟（MMCM CLKOUT0 → BUFG）
+create_generated_clock -name clk125 -source [get_ports sys_clk] \
+    -multiply_by 5 -divide_by 2 [get_pins {u_clk_gen/g_mmcm.u_bufg125/O}]
 
-# 异步时钟组：25M 系统时钟 与 PHY 送来的 RXC
-set_clock_groups -asynchronous -group [get_clocks clk_25m] -group [get_clocks rgmii_rxc]
+# 25MHz 生成时钟（MMCM CLKOUT1 → BUFG）
+create_generated_clock -name clk25 -source [get_ports sys_clk] \
+    -divide_by 2 [get_pins {u_clk_gen/g_mmcm.u_bufg25/O}]
 
-# SMI 是慢速管理接口，不约束
+# phy_clk = BUFGMUX 输出，按 125MHz（8ns = 40ns/5）约束最坏情况
+create_generated_clock -name phy_clk -source [get_pins {u_clk_gen/g_mmcm.u_bufg25/O}] \
+    -multiply_by 5 [get_pins {u_clk_gen/g_mmcm.u_bufgmux/O}]
+
+# 三个时钟域之间都是显式同步的跨域信号 → 异步时钟组
+set_clock_groups -asynchronous \
+    -group [get_clocks clk125] \
+    -group [get_clocks phy_clk] \
+    -group [get_clocks rgmii_rxc]
+
+# SMI/EEPROM 是慢速管理接口，不约束

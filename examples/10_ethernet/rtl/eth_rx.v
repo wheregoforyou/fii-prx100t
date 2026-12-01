@@ -1,27 +1,28 @@
 // =============================================================================
 // Module  : eth_rx
 `timescale 1ns/1ps
-// Function: 以太网帧接收 + CRC32 校验（全部在 clk_25m 单时钟域）
+// Function: 以太网帧接收 + CRC32 校验（phy_clk 单时钟域，字节流输入）
 //
-//   输入：rgmii_rx 送来的 nibble 流（rx_valid 有效时每拍 1 个 nibble，
-//         每字节先低 4 位、后高 4 位）
+//   输入：rgmii_rx 已把 RGMII 上/下沿拼好的字节流
+//         rx_valid=1 时本拍 rx_byte 有效（1 拍 1 字节，与速率无关）
+//         rx_ctl=1 表示帧内数据；rx_ctl=0 表示帧结束标记
 //   处理：
 //     1. 检测前导码：连续 7 个 0x55，再收到 SFD 0xD5 → 帧开始
-//     2. 之后每个字节：写入 256×8 帧缓冲（简单双口 RAM，reg 数组），
+//     2. 之后每个字节：写入 256×8 帧缓冲（reg 数组 → 分布式 RAM），
 //        同时喂给 crc32_eth（含收到的 4 字节 FCS）
 //     3. rx_ctl 拉低 → 帧结束，输出 frame_len（含 4 字节 FCS）、
-//        frame_done（单拍）、crc_ok（crc residue == 32'hDEBB20E3）、
+//        frame_done（单拍）、crc_ok（residue == 32'hDEBB20E3）、
 //        oversize（长度 > 256，帧被丢弃）
 //
-//   帧缓冲的读口给 eth_tx：rd_addr/rd_data（异步读 reg 数组 → 分布式 RAM）
-//   rx_en = 0 时丢弃接收（半双工：发送期间不接收新帧，避免覆盖缓冲）
+//   ★ 1000M 与 100M 的区别已经在 rgmii_rx 里消化掉了，本模块不用关心速率
+//     （也不接 speed 信号），两种速率下都是"valid 来了处理 1 字节"。
 // =============================================================================
 module eth_rx (
     input  wire        clk,
     input  wire        rst_n,
     input  wire        rx_en,        // 1: 正常接收；0: 丢弃（发送期间）
-    input  wire [3:0]  rx_nib,       // 先低后高的 nibble
-    input  wire        rx_ctl,       // RGMII RX_CTL（帧内为 1）
+    input  wire [7:0]  rx_byte,
+    input  wire        rx_ctl,       // 1 = 帧内数据，0 = 帧结束标记
     input  wire        rx_valid,
     input  wire [7:0]  rd_addr,      // eth_tx 读帧缓冲地址
     output wire [7:0]  rd_data,      // eth_tx 读帧缓冲数据（组合读）
@@ -62,23 +63,13 @@ module eth_rx (
                       ST_FIN  = 2'd3;
 
     reg [1:0]  state;
-    reg        nib_ph;        // 0: 下一个是低 nibble；1: 下一个是高 nibble
-    reg [3:0]  nib_lo;        // 已收到的低 nibble
-    reg [3:0]  pre_cnt;       // 前导码字节计数 0..7（第 8 个是 SFD）
+    reg [3:0]  pre_cnt;       // 已收到的 0x55 前导字节数（1..7）
     reg [15:0] len;           // 已接收字节数（含 FCS）
     reg        ov;            // 本帧超长标志
-
-    // 两个 nibble 拼成的完整字节（当前拍是高 nibble）
-    wire [7:0] byte_now = {rx_nib, nib_lo};
-
-    // 结束帧 / 中途丢弃时的公共清理
-    // （Verilog 里没有便利的 task 内非阻塞赋值，这里用重复语句展开）
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state      <= ST_IDLE;
-            nib_ph     <= 1'b0;
-            nib_lo     <= 4'd0;
             pre_cnt    <= 4'd0;
             len        <= 16'd0;
             ov         <= 1'b0;
@@ -102,79 +93,69 @@ module eth_rx (
                 oversize   <= ov;
                 frame_done <= 1'b1;
                 state      <= ST_IDLE;
-                nib_ph     <= 1'b0;
                 pre_cnt    <= 4'd0;
                 len        <= 16'd0;
                 ov         <= 1'b0;
             end else if (!rx_en) begin
                 // 半双工保护：发送期间丢弃接收
                 state   <= ST_IDLE;
-                nib_ph  <= 1'b0;
                 pre_cnt <= 4'd0;
                 len     <= 16'd0;
                 ov      <= 1'b0;
             end else if (rx_valid) begin
                 if (!rx_ctl) begin
-                    // ---- RX_CTL 拉低 = 帧结束（或空中）----
+                    // ---- 帧结束标记 ----
                     if (state == ST_FRAME)
                         state <= ST_FIN;          // 下一拍给结果
                     else begin
                         state   <= ST_IDLE;
-                        nib_ph  <= 1'b0;
-                        pre_cnt <= 4'd0;
-                        len     <= 16'd0;
-                        ov      <= 1'b0;
-                    end
-                end else if (!nib_ph) begin
-                    // ---- 一个字节的低 nibble ----
-                    nib_lo <= rx_nib;
-                    nib_ph <= 1'b1;
-                    if (state == ST_IDLE) begin
-                        // 前导码第一个字节开始
-                        state   <= ST_PRE;
                         pre_cnt <= 4'd0;
                         len     <= 16'd0;
                         ov      <= 1'b0;
                     end
                 end else begin
-                    // ---- 一个字节的高 nibble，拼成完整字节 ----
-                    nib_ph <= 1'b0;
                     case (state)
+                        // -------------------- 等前导码第 1 个 0x55 --------------------
+                        ST_IDLE: begin
+                            if (rx_byte == 8'h55) begin
+                                state   <= ST_PRE;
+                                pre_cnt <= 4'd1;
+                                len     <= 16'd0;
+                                ov      <= 1'b0;
+                            end
+                        end
+
+                        // -------------------- 前导码 + SFD --------------------
                         ST_PRE: begin
                             if (pre_cnt < 4'd7) begin
-                                // 前 7 个字节必须是 0x55
-                                if (byte_now == 8'h55)
+                                if (rx_byte == 8'h55)
                                     pre_cnt <= pre_cnt + 1'b1;
                                 else
-                                    state <= ST_IDLE;     // 前导码错，丢弃
+                                    state <= ST_IDLE;   // 前导码错，丢弃
                             end else begin
-                                // 第 8 个字节必须是 SFD 0xD5
-                                if (byte_now == 8'hD5) begin
+                                if (rx_byte == 8'hD5) begin
                                     state    <= ST_FRAME;
                                     len      <= 16'd0;
                                     ov       <= 1'b0;
-                                    crc_init <= 1'b1;     // 从目的 MAC 开始算 CRC
+                                    crc_init <= 1'b1;   // 从目的 MAC 开始算 CRC
                                 end else begin
                                     state <= ST_IDLE;
                                 end
                             end
                         end
 
+                        // -------------------- 帧内容 --------------------
                         ST_FRAME: begin
-                            // 写缓冲（最多 256 字节，超出置 oversize 并停止写入）
                             if (len < 16'd256)
-                                frame_buf[len[7:0]] <= byte_now;
+                                frame_buf[len[7:0]] <= rx_byte;
                             else
                                 ov <= 1'b1;
-                            // 边收边算 CRC（收到的 4 字节 FCS 也一起算）
                             crc_en   <= 1'b1;
-                            crc_data <= byte_now;
+                            crc_data <= rx_byte;
                             len      <= len + 1'b1;
                         end
 
-                        default: begin
-                            state <= ST_IDLE;
-                        end
+                        default: state <= ST_IDLE;
                     endcase
                 end
             end

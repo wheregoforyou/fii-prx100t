@@ -1,57 +1,78 @@
 // =============================================================================
-// tb_eth —— eth_top（100M RGMII 帧反射）仿真平台
+// tb_eth —— eth_top 双速率（1000M / 100M）RGMII 帧反射 + EEPROM 速率选择 仿真平台
 `timescale 1ns/1ps
 //
-// 验证内容：
-//   [1] PHY 初始化：SMI 写 PHY 寄存器 0 = 0x2100（PHY 模型记录写命令）
-//   [2] 坏 FCS 的帧被丢弃（不回发，crc_errors 计数 +1）
-//   [3] 超长帧（>256 字节）被丢弃（不回发，oversize 计数 +1）
-//   [4] 反射帧目的 MAC = 原源 MAC，源 MAC = 原目的 MAC
-//   [5] 帧内容最后一个字节 = 原值 + 1
-//   [6] 回发帧 FCS 正确（整帧 + FCS 再算 residue == 32'hDEBB20E3）
-//   [7] UART 命令 0x10 读 PHY 寄存器 0 → 回 2 字节 0x21 0x00
-//   [8] UART 命令 0x14 重新初始化 PHY → 回 0xAA，复位流程 + 0x2100 重写一遍
-//   [9] UART 命令 0x11 写 PHY 寄存器 0 = 0x1140 → 回 0xAA，写命令正确
-//   [10] UART 命令 0x12 读统计 → 4 字节 00 01 01 01
-//   [11] UART 命令 0x13 清统计 → 回 0xAA，计数器归零
+// 验证内容（同一仿真里两种速率都要跑一遍）：
+//   [1]  上电 PHY 配置序列：RTL8211E 扩展页 7 → 0x1C=0x3000 → 页 0 → reg0 按速率
+//   [2]  EEPROM 默认值 0xFF → 0x15 读速率设置返回 0x00（100M）
+//   [3]  0x10 SMI 读 reg0 = 当前 BMCR
+//   [4]  0x11 SMI 写（写回页 0）
+//   [5]  0x17 读 EEPROM[0x10] 原始值 = 0xFF
+//   [6]  0x18 写 EEPROM[0x10]=0x5A → ACK
+//   [7]  0x17 再读 EEPROM[0x10] = 0x5A（验证 EEPROM 写模型 + 读回）
+//   [8]  0x19 读链路状态 3 字节（bit1=1G / link / duplex）
+//   [9]  0x14 重新初始化：phy_rst_n 再次拉低 + 重新配置 PHY
+//   [10] 速率 A：坏 FCS 帧被丢弃（crc_errors+1）
+//   [11] 速率 A：超长帧被丢弃（oversize+1）
+//   [12] 速率 A：反射帧 MAC 互换
+//   [13] 速率 A：帧内容最后一个字节 +1
+//   [14] 速率 A：回发帧 FCS residue = 0xDEBB20E3
+//   [15] 速率 A：0x12 统计 = 0001 01 01
+//   [16] 0x16 写速率设置 → ACK，BUFGMUX/phy 时钟切换，PHY 重init 为新速率
+//   [17] 速率 B：新配置序列（reg0 正确）+ 0x15 返回新解析值
+//   [18] 速率 B：坏 FCS 帧被丢弃
+//   [19] 速率 B：超长帧被丢弃
+//   [20] 速率 B：反射帧 MAC 互换
+//   [21] 速率 B：帧内容最后一个字节 +1
+//   [22] 速率 B：回发帧 FCS residue
+//   [23] 速率 B：0x12 统计
+//   [24] 速率 B：0x19 链路状态含 1G 标志
+//   [25] 0x16 切回速率 A → 反射一帧验证
+//   [26] 0x13 清统计
 //
 // PHY 模型：
-//   - MDIO：master 读的时候在 TA/数据阶段驱动固定寄存器值（reg0 = 0x2100），
-//           写命令则按 MDC 上升沿把 64 位命令移入 md_cap 记录
-//   - RGMII RX：在 rxc 下降沿更新 rxd/rx_ctl（等效 PHY 内部 RX 延时），
-//               IDDR 在 rxc 上升沿采样时数据是稳定的
+//   - SMI：读时按寄存器数组回值（reg0x11 PHYSR 动态反映速率/全双工/link）；
+//          写时按 MDC 上升沿把 64 位命令移入，按完成沿更新寄存器并记录序列
+//   - RGMII RX：100M 时每 25MHz 周期发一个 nibble（上下沿相同）；
+//              1000M 时每个 rxc 边沿发一个 nibble（上升沿低、下降沿高）
+//   - EEPROM：AT24C02N 同步模型（用 DUT 的 clk125 过采样 I2C 引脚），
+//              256 字节存储，初值全 0xFF（模拟新片）
 //
 // 说明：
-//   - sys_clk 给 50MHz；rgmii_rxc 是 PHY 侧独立的 25MHz 时钟
-//   - DUT 用 CLK_BYPASS=1 旁路 MMCM（仿真快、相位可控），上板综合默认走真 MMCM
-//     （如需仿真真实 MMCM，xvlog 时加 -d USE_REAL_MMCM）
-//   - PHY 复位/等待时间在 TB 里被覆盖成很小的周期数，否则 10ms+50ms 太慢
+//   - DUT 用 CLK_BYPASS=1 旁路 MMCM（仿真快、相位可控）
+//   - PHY 复位/等待/EEPROM 写周期/页切换延时都在 TB 里覆盖成很小的周期数
+//   - SPEED_FORCE 可强制上电速率；本 TB 默认 0（跟随 EEPROM，新片 0xFF → 100M）
 // =============================================================================
 module tb_eth;
+
+    // 上电速率来源：默认跟随 EEPROM（0 = 跟随, 1 = 强制 100M, 2 = 强制 1G）
+    // 想强制测试某一档时，xvlog 加 -d SPEED_FORCE_1G 或 -d SPEED_FORCE_100M 重新编译即可
+`ifdef SPEED_FORCE_1G
+    parameter integer SPEED_FORCE = 2;
+`elsif SPEED_FORCE_100M
+    parameter integer SPEED_FORCE = 1;
+`else
+    parameter integer SPEED_FORCE = 0;
+`endif
 
     // =========================================================================
     // 时钟与复位
     // =========================================================================
     reg sys_clk = 1'b0;
-    always #10 sys_clk = ~sys_clk;          // 50MHz
+    always #10 sys_clk = ~sys_clk;          // 50MHz（旁路模式下 DUT 内部自产时钟）
 
-    // RGMII RXC（PHY 侧 25MHz）：
-    //   默认照常从 0 开始翻转（第一个上升沿在 20ns）。
-    //   xvlog 加 -d RXC_SHIFT=<ns> 可以把整条 rxc 平移，用来证明接收侧
-    //   跨时钟域 FIFO 与 rxc / clk_25m 的相位关系无关。
-`ifdef RXC_SHIFT
-    reg rgmii_rxc = 1'b0;
+    // RGMII RXC（PHY 侧）：频率随速率切换（100M=25MHz / 1000M=125MHz）
+    reg [31:0] rxc_half_ns = 20;
+    reg        rgmii_rxc   = 1'b0;
     initial begin
-        #(`RXC_SHIFT);
-        forever #20 rgmii_rxc = ~rgmii_rxc;
+        rgmii_rxc = 1'b0;
+        forever begin
+            #(rxc_half_ns);
+            rgmii_rxc = ~rgmii_rxc;
+        end
     end
-`else
-    reg rgmii_rxc = 1'b0;
-    always #20 rgmii_rxc = ~rgmii_rxc;      // 25MHz（PHY 送来的 RXC）
-`endif
 
-    reg sys_rst_n = 1'b0;
-    reg uart_rxd  = 1'b1;
+    reg uart_rxd = 1'b1;
 
     // RGMII RX 引脚（TB 当 PHY 驱动给 DUT）
     reg  [3:0] rgmii_rxd    = 4'd0;
@@ -65,26 +86,29 @@ module tb_eth;
     wire       phy_rst_n;
     wire       phy_mdc;
     wire       phy_mdio;
+    wire       i2c_scl;
+    wire       i2c_sda;
     wire [7:0] led;
+
+    reg cur_1g = 1'b0;      // TB 侧记录的当前速率
+    reg cap_1g = 1'b0;      // TX 抓包模式
 
     // =========================================================================
     // DUT
     // =========================================================================
-`ifdef USE_REAL_MMCM
-    localparam integer CLK_BYPASS = 0;
-`else
-    localparam integer CLK_BYPASS = 1;
-`endif
-
     eth_top #(
-        .CLK_BYPASS      (CLK_BYPASS),
-        .PHY_RST_CYCLES  (200),         // 仿真缩短：8us
-        .PHY_WAIT_CYCLES (600),         // 仿真缩短：24us
-        .MDIO_DIV        (8),
-        .LED_CYCLES      (2000)
+        .CLK_BYPASS       (1),
+        .SPEED_FORCE      (SPEED_FORCE),
+        .PHY_RST_CYCLES   (200),        // 仿真缩短：1.6us
+        .PHY_WAIT_CYCLES  (600),        // 仿真缩短：4.8us
+        .MDIO_DIV         (8),          // MDC ~7.8MHz（仿真快）
+        .LED_CYCLES       (2000),
+        .I2C_DIV          (8),          // SCL 半周期 64ns（仿真快）
+        .EEPROM_WR_CYCLES (200),        // 写周期等待 1.6us
+        .CFG_DELAY_CYCLES (100)         // 页切换等待 0.8us
     ) u_dut (
         .sys_clk          (sys_clk),
-            .uart_rxd         (uart_rxd),
+        .uart_rxd         (uart_rxd),
         .uart_txd         (uart_txd),
         .rgmii_txd_pin    (rgmii_txd),
         .rgmii_tx_ctl_pin (rgmii_tx_ctl),
@@ -95,17 +119,18 @@ module tb_eth;
         .phy_rst_n        (phy_rst_n),
         .phy_mdc          (phy_mdc),
         .phy_mdio         (phy_mdio),
+        .i2c_scl          (i2c_scl),
+        .i2c_sda          (i2c_sda),
         .led              (led)
     );
 
-    // =========================================================================
-    // PHY 复位监视（用于 0x14 重新初始化检查）
-    // =========================================================================
-    reg phy_rst_seen;
-    initial phy_rst_seen = 1'b0;
+    wire clk125 = u_dut.clk125;     // 用 DUT 的控制域时钟做 I2C 从机采样
 
-    always @(negedge phy_rst_n)
-        phy_rst_seen = 1'b1;
+    // =========================================================================
+    // PHY 复位监视（0x14 检查用）
+    // =========================================================================
+    integer phy_rst_cnt = 0;
+    always @(negedge phy_rst_n) phy_rst_cnt = phy_rst_cnt + 1;
 
     // =========================================================================
     // PHY 模型：SMI/MDIO
@@ -116,8 +141,8 @@ module tb_eth;
     initial begin
         for (pi = 0; pi < 32; pi = pi + 1)
             phy_regs[pi] = 16'h0000;
-        phy_regs[0]  = 16'h2100;    // BMCR：100M 全双工，关自协商
-        phy_regs[1]  = 16'h786D;    // BMSR
+        phy_regs[0]  = 16'h2100;    // BMCR：复位默认
+        phy_regs[1]  = 16'h786D;    // BMSR：link up（bit2=1）
         phy_regs[2]  = 16'h0141;    // PHYID1
         phy_regs[3]  = 16'h0DD0;    // PHYID2
     end
@@ -128,8 +153,14 @@ module tb_eth;
     wire        md_op   = u_dut.u_mdio.op;
     wire        md_oe   = u_dut.u_mdio.mdio_oe;
     wire [4:0]  md_reg  = u_dut.u_mdio.regad;
+    wire [15:0] phy_mdio_in = phy_mdio;
 
-    wire [15:0] phy_reg_sel = phy_regs[md_reg];
+    // PHYSR（reg 0x11）随配置速率变化：bit15:14 速度（10=1G, 01=100M），
+    // bit13 = 全双工，bit10 = link
+    wire [15:0] psr_val = ((phy_regs[0] == 16'h1140) ? 16'h8000 : 16'h4000)
+                          | 16'h2000 | 16'h0400;
+
+    wire [15:0] phy_reg_sel = (md_reg == 5'h11) ? psr_val : phy_regs[md_reg];
 
     // 读操作：bit47 起由 PHY 驱动（TA 第一位 0，然后 16 位数据 MSB 先）
     wire phy_drv = md_busy && (md_op == 1'b0) && (md_bit >= 7'd47);
@@ -137,7 +168,7 @@ module tb_eth;
 
     assign phy_mdio = phy_drv ? phy_val : (md_oe ? u_dut.u_mdio.mdio_out : 1'bz);
 
-    // 记录写命令：master 驱动期间在 MDC 上升沿移位，一次写 = 64 位
+    // 记录写命令（master 驱动期间在 MDC 上升沿移位，一次写 = 64 位）
     reg [63:0] md_cap;
     integer    md_bits;
     initial begin
@@ -152,11 +183,162 @@ module tb_eth;
         end
     end
 
+    // 记录每一次 SMI 写的寄存器号/数据（用于检查初始化序列），并更新 PHY 寄存器模型
+    reg [4:0]  smi_wr_reg  [0:63];
+    reg [15:0] smi_wr_data [0:63];
+    integer    smi_wr_n;
+    initial smi_wr_n = 0;
+
+    always @(negedge md_busy) begin
+        if (md_op === 1'b1) begin
+            smi_wr_reg[smi_wr_n]  = md_cap[22:18];
+            smi_wr_data[smi_wr_n] = md_cap[15:0];
+            smi_wr_n = smi_wr_n + 1;
+            phy_regs[md_cap[22:18]] = md_cap[15:0];
+        end
+    end
+
+    // 在 [base, smi_wr_n) 区间里找是否有 (regad, data) 这对写命令
+    function integer smi_seq_find;
+        input integer      base;
+        input [4:0]        r;
+        input [15:0]       d;
+        integer            k;
+        begin
+            smi_seq_find = -1;
+            for (k = base; k < smi_wr_n; k = k + 1) begin
+                if ((smi_wr_reg[k] == r) && (smi_wr_data[k] == d) && (smi_seq_find < 0))
+                    smi_seq_find = k;
+            end
+        end
+    endfunction
+
     // =========================================================================
-    // RGMII TX 抓包（PHY 侧）：在 TXC 下降沿采样（100M 下上下沿数据相同，
-    // 取下降沿可避开数据/TXC 上升沿对齐的竞争）
     // =========================================================================
-    reg  [3:0] txn [0:255];
+    // EEPROM 模型：AT24C02N（I2C 从机，用 DUT 的 clk125 过采样 SCL/SDA）
+    //   时序要点（I2C 标准）：
+    //     · 从机在第 8 个数据位后的 SCL 下降沿拉低 SDA = ACK
+    //     · 第 9 个时钟（ACK 时钟）的高电平期间保持低，下降沿才释放/处理本字节
+    //     · 读方向：在 ACK 时钟的下降沿就开始驱动第 1 个数据位（MSB 先）
+    // =========================================================================
+    reg [7:0] ee_mem [0:255];
+    integer   ei;
+
+    reg        ee_drive = 1'b0;         // 1 = 拉低 SDA
+    reg        ee_active = 1'b0;
+    reg [3:0]  ee_bit = 4'd0;           // 0..7 数据位，8 = ACK 位
+    reg [7:0]  ee_sh = 8'd0;
+    reg [1:0]  ee_phase = 2'd0;         // 0=器件地址, 1=字地址, 2=写数据
+    reg        ee_tx = 1'b0;            // 1 = 从机正在发数据
+    reg        ee_ackph = 1'b0;         // 1 = ACK 时钟已过
+    reg [7:0]  ee_txsh = 8'd0;
+    reg [7:0]  ee_ptr = 8'd0;
+    reg        scl_d = 1'b1;
+    reg        sda_d = 1'b1;
+
+    assign i2c_sda = ee_drive ? 1'b0 : 1'bz;
+    pullup (i2c_sda);
+
+    initial begin
+        for (ei = 0; ei < 256; ei = ei + 1)
+            ee_mem[ei] = 8'hFF;         // 新片默认全 0xFF
+        ee_mem[0] = 8'hFF;              // 速率设置 == 0xFF → 按 100M 处理
+    end
+
+    always @(posedge clk125) begin
+        scl_d <= i2c_scl;
+        sda_d <= i2c_sda;
+
+        // ---- START / STOP（SCL 高时 SDA 跳变）----
+        if ((i2c_scl === 1'b1) && (scl_d === 1'b1)) begin
+            if ((sda_d === 1'b1) && (i2c_sda === 1'b0)) begin          // START
+                ee_active <= 1'b1;
+                ee_bit    <= 4'd0;
+                ee_phase  <= 2'd0;
+                ee_tx     <= 1'b0;
+                ee_ackph  <= 1'b0;
+                $display("  [EE] %0t START", $time);
+            end else if ((sda_d === 1'b0) && (i2c_sda === 1'b1)) begin // STOP
+                ee_active <= 1'b0;
+                $display("  [EE] %0t STOP", $time);
+                ee_drive  <= 1'b0;
+            end
+        end
+
+        // ---- SCL 上升沿：采样 ----
+        if ((i2c_scl === 1'b1) && (scl_d === 1'b0) && ee_active) begin
+            if (!ee_tx) begin
+                if (ee_bit < 4'd8) begin
+                    ee_sh  <= {ee_sh[6:0], i2c_sda};
+                    ee_bit <= ee_bit + 1'b1;
+                end else begin
+                    ee_ackph <= 1'b1;          // 这是 ACK 时钟，SDA 保持低
+                end
+            end else begin
+                if (ee_bit < 4'd8) begin
+                    ee_bit <= ee_bit + 1'b1;
+                end else begin
+                    ee_bit <= 4'd0;            // 主机 ACK/NACK 时钟
+                    if (i2c_sda === 1'b1)      // NACK（本设计只读 1 字节）
+                        ee_tx <= 1'b0;
+                end
+            end
+        end
+
+        // ---- SCL 下降沿：驱动 SDA ----
+        if ((i2c_scl === 1'b0) && (scl_d === 1'b1) && ee_active) begin
+            if (!ee_tx) begin
+                if (ee_bit == 4'd8) begin
+                    if (!ee_ackph) begin
+                        ee_drive <= 1'b1;                  // 拉低 = ACK
+                    end else begin
+                        // ACK 时钟结束：释放 SDA 并处理本字节
+                        ee_ackph <= 1'b0;
+                        ee_bit   <= 4'd0;
+                        $display("  [EE] %0t byte done phase=%0d sh=%02X", $time, ee_phase, ee_sh);
+                        case (ee_phase)
+                            2'd0: begin
+                                if (ee_sh[0]) begin        // 读方向
+                                    ee_tx   <= 1'b1;
+                                    ee_txsh <= {ee_mem[ee_ptr][6:0], 1'b0};
+                                    ee_drive<= ~ee_mem[ee_ptr][7];
+                                end else begin
+                                    ee_phase <= 2'd1;
+                                    ee_drive <= 1'b0;
+                                end
+                            end
+                            2'd1: begin
+                                ee_ptr   <= ee_sh;
+                                ee_phase <= 2'd2;
+                                ee_drive <= 1'b0;
+                            end
+                            2'd2: begin
+                                ee_mem[ee_ptr] <= ee_sh;   // 单字节写
+                                ee_drive <= 1'b0;
+                            end
+                            default: ee_drive <= 1'b0;
+                        endcase
+                    end
+                end else begin
+                    ee_drive <= 1'b0;
+                end
+            end else begin
+                if (ee_bit < 4'd8) begin
+                    ee_drive <= ~ee_txsh[7];
+                    ee_txsh  <= {ee_txsh[6:0], 1'b0};
+                end else begin
+                    ee_drive <= 1'b0;
+                end
+            end
+        end
+    end
+
+    // =========================================================================
+    // RGMII TX 抓包（PHY 侧）
+    //   100M：TXC 25MHz，每周期 1 个 nibble（在 negedge 采，等于本周期 nibble）
+    //   1000M：TXC 125MHz，posedge 采低 nibble、negedge 采高 nibble
+    // =========================================================================
+    reg  [3:0] txn [0:1023];
     integer    tx_nib_cnt;
     reg        tx_cap_en;
     reg        tx_frame_end;
@@ -167,16 +349,37 @@ module tb_eth;
         tx_frame_end = 1'b0;
     end
 
-    always @(negedge rgmii_txc) begin
-        if (rgmii_tx_ctl === 1'b1) begin
-            if (tx_nib_cnt < 256) begin
+    always @(posedge rgmii_txc) begin
+        if (cap_1g) begin
+            #1;
+            if (rgmii_tx_ctl === 1'b1 && (tx_nib_cnt < 1024)) begin
                 txn[tx_nib_cnt] = rgmii_txd;
                 tx_nib_cnt      = tx_nib_cnt + 1;
+                tx_cap_en       = 1'b1;
             end
-            tx_cap_en = 1'b1;
-        end else if (tx_cap_en) begin
-            tx_cap_en    = 1'b0;
-            tx_frame_end = 1'b1;      // 一帧抓完
+        end
+    end
+
+    always @(negedge rgmii_txc) begin
+        if (!cap_1g) begin
+            if (rgmii_tx_ctl === 1'b1 && (tx_nib_cnt < 1024)) begin
+                txn[tx_nib_cnt] = rgmii_txd;
+                tx_nib_cnt      = tx_nib_cnt + 1;
+                tx_cap_en       = 1'b1;
+            end else if (tx_cap_en) begin
+                tx_cap_en    = 1'b0;
+                tx_frame_end = 1'b1;      // 一帧抓完
+            end
+        end else begin
+            #1;
+            if (rgmii_tx_ctl === 1'b1 && (tx_nib_cnt < 1024)) begin
+                txn[tx_nib_cnt] = rgmii_txd;
+                tx_nib_cnt      = tx_nib_cnt + 1;
+                tx_cap_en       = 1'b1;
+            end else if (tx_cap_en) begin
+                tx_cap_en    = 1'b0;
+                tx_frame_end = 1'b1;
+            end
         end
     end
 
@@ -204,21 +407,22 @@ module tb_eth;
     // 测试数据 / 中间变量
     // =========================================================================
     reg [7:0] content [0:31];      // 原始帧内容（不含 FCS）
-    reg [7:0] wire_b  [0:63];      // 线上字节：前导+SFD+内容+FCS
-    reg [3:0] wire_n  [0:1023];    // 拆成 nibble 的线上数据（超长帧测试也要够大）
-    reg [7:0] tx_b    [0:63];      // 抓到的回发帧字节
-
-    integer   n_wire_bytes;
-    integer   n_nibbles;
+    reg [7:0] frm     [0:511];     // 线上字节：前导+SFD+内容+FCS
+    reg [7:0] txb     [0:511];     // 抓到的回发帧字节
+    integer   frm_n;
     reg [31:0] crc_v;
     reg [31:0] fcs_v;
     integer    i;
     integer    err;
     integer    errors;
-    reg [7:0]  rb0, rb1, rb2, rb3;   // UART 应答字节
-    reg [7:0]  exp_last;           // 期望的"最后一个内容字节"
+    integer    chk_no;
+    integer    rst_cnt0;
+    reg [7:0]  rb0, rb1, rb2, rb3;
+    reg [7:0]  exp_last;
+    integer    smi_base;
 
-    localparam integer BIT_NS = 8680;   // 115200bps 一个 bit（25MHz 下 217 拍=8680ns）
+    localparam integer BIT_NS = 8680;   // 115200bps 一个 bit（125MHz 下 1085 拍 = 8680ns）
+    localparam integer MAX_WAIT_US = 20000;
 
     // =========================================================================
     // UART 位发送 / 接收（TB 侧 bit-bang）
@@ -253,50 +457,42 @@ module tb_eth;
     endtask
 
     // =========================================================================
-    // 往 RGMII RX 引脚灌一帧（在 rxc 下降沿更新，IDDR 上升沿采样）
+    // CHECK 打印
     // =========================================================================
-    task send_frame;
-        integer n;
+    task chk;
+        input [8*60-1:0] name;
+        input            cond;
         begin
-            @(negedge rgmii_rxc);
-            for (n = 0; n < n_nibbles; n = n + 1) begin
-                rgmii_rxd    = wire_n[n];
-                rgmii_rx_ctl = 1'b1;
-                @(negedge rgmii_rxc);
+            if (cond)
+                $display("[CHECK %0d] %0s ... OK", chk_no, name);
+            else begin
+                $display("[CHECK %0d] %0s ... FAIL", chk_no, name);
+                errors = errors + 1;
             end
-            rgmii_rxd    = 4'd0;
-            rgmii_rx_ctl = 1'b0;
-            repeat (10) @(negedge rgmii_rxc);    // 帧后空闲
+            chk_no = chk_no + 1;
         end
     endtask
 
     // =========================================================================
-    // 构造线上 nibble 序列
+    // 构造帧 / 发送帧 / 组装回发帧
     // =========================================================================
-    // 正常小帧：7×0x55 + 0xD5 + content[0..21] + 4 字节 FCS（低字节先）
     task build_small_frame;
         integer t;
         begin
-            for (t = 0; t < 7; t = t + 1) wire_b[t] = 8'h55;
-            wire_b[7] = 8'hD5;
-            for (t = 0; t < 22; t = t + 1) wire_b[8+t] = content[t];
+            for (t = 0; t < 7; t = t + 1) frm[t] = 8'h55;
+            frm[7] = 8'hD5;
+            for (t = 0; t < 22; t = t + 1) frm[8+t] = content[t];
 
             crc_v = 32'hFFFFFFFF;
             for (t = 0; t < 22; t = t + 1)
                 crc_v = crc32_next(crc_v, content[t]);
             fcs_v = ~crc_v;
 
-            wire_b[30] = fcs_v[7:0];
-            wire_b[31] = fcs_v[15:8];
-            wire_b[32] = fcs_v[23:16];
-            wire_b[33] = fcs_v[31:24];
-
-            n_wire_bytes = 34;
-            n_nibbles    = 68;
-            for (t = 0; t < 34; t = t + 1) begin
-                wire_n[2*t]   = wire_b[t][3:0];
-                wire_n[2*t+1] = wire_b[t][7:4];
-            end
+            frm[30] = fcs_v[7:0];
+            frm[31] = fcs_v[15:8];
+            frm[32] = fcs_v[23:16];
+            frm[33] = fcs_v[31:24];
+            frm_n = 34;
         end
     endtask
 
@@ -304,11 +500,237 @@ module tb_eth;
     task build_big_frame;
         integer t;
         begin
-            n_nibbles = (8 + 300) * 2;
-            for (t = 0; t < 16; t = t + 1)
-                wire_n[t] = (t == 15) ? 4'hD : 4'h5;      // 7×0x55 + 0xD5
-            for (t = 16; t < n_nibbles; t = t + 1)
-                wire_n[t] = 4'hA;                        // 300 字节 0xAA
+            for (t = 0; t < 8; t = t + 1)
+                frm[t] = (t == 7) ? 8'hD5 : 8'h55;
+            for (t = 8; t < 308; t = t + 1)
+                frm[t] = 8'hAA;
+            frm_n = 308;
+        end
+    endtask
+
+    // 往 RGMII RX 引脚灌一帧（按当前速率）
+    task send_frame;
+        integer n;
+        begin
+            if (!cur_1g) begin
+                // 100M：每 25MHz 周期 1 个 nibble，上下沿相同
+                @(negedge rgmii_rxc);
+                for (n = 0; n < frm_n; n = n + 1) begin
+                    rgmii_rxd    = frm[n][3:0];
+                    rgmii_rx_ctl = 1'b1;
+                    @(negedge rgmii_rxc);
+                    rgmii_rxd    = frm[n][7:4];
+                    rgmii_rx_ctl = 1'b1;
+                    @(negedge rgmii_rxc);
+                end
+                rgmii_rxd    = 4'd0;
+                rgmii_rx_ctl = 1'b0;
+                repeat (10) @(negedge rgmii_rxc);
+            end else begin
+                // 1000M：每 rxc 周期 1 字节，上升沿低 nibble、下降沿高 nibble
+                @(negedge rgmii_rxc);
+                #1;
+                for (n = 0; n < frm_n; n = n + 1) begin
+                    rgmii_rxd    = frm[n][3:0];
+                    rgmii_rx_ctl = 1'b1;
+                    @(posedge rgmii_rxc);
+                    #1;
+                    rgmii_rxd    = frm[n][7:4];
+                    rgmii_rx_ctl = 1'b1;
+                    @(negedge rgmii_rxc);
+                    #1;
+                end
+                rgmii_rxd    = 4'd0;
+                rgmii_rx_ctl = 1'b0;
+                repeat (10) @(negedge rgmii_rxc);
+            end
+        end
+    endtask
+
+    // 把抓到的 nibble 拼回字节
+    task assemble_tx;
+        integer n;
+        begin
+            for (n = 0; n < (tx_nib_cnt / 2); n = n + 1)
+                txb[n] = {txn[2*n+1], txn[2*n]};
+        end
+    endtask
+
+    task clear_tx_capture;
+        begin
+            tx_nib_cnt   = 0;
+            tx_cap_en    = 1'b0;
+            tx_frame_end = 1'b0;
+        end
+    endtask
+
+    // =========================================================================
+    // 单速率完整反射测试（坏 FCS / 超长 / 正常帧三项 + 统计）
+    // =========================================================================
+    task reflect_group;
+        integer n;
+        begin
+            // ---- 先清统计 ----
+            fork
+                uart_send_byte(8'h13);
+                uart_recv_byte(rb0);
+            join
+            #2000;
+
+            // ---------------- [坏 FCS 帧应被丢弃] ----------------
+            build_small_frame();
+            clear_tx_capture();
+            $display("  send a frame with corrupted FCS (should be dropped) ...");
+            frm[30] = frm[30] ^ 8'h01;             // 改坏 FCS 第一个字节
+            send_frame();
+            #(MAX_WAIT_US);
+            $display("    speed=%s crc_errors=%0d tx_nib=%0d",
+                     cur_1g ? "1G" : "100M", u_dut.crc_errors, tx_nib_cnt);
+            chk("bad-FCS frame dropped, crc_errors=1",
+                (tx_nib_cnt == 0) && (u_dut.crc_errors == 8'd1));
+
+            // ---------------- [超长帧应被丢弃] ----------------
+            $display("  send an oversize frame (%0d bytes on wire) ...", 308);
+            build_big_frame();
+            clear_tx_capture();
+            send_frame();
+            #(MAX_WAIT_US);
+            $display("    oversize=%0d tx_nib=%0d", u_dut.oversize_cnt, tx_nib_cnt);
+            chk("oversize frame dropped, oversize=1",
+                (tx_nib_cnt == 0) && (u_dut.oversize_cnt == 8'd1));
+
+            // ---------------- [正常帧：反射检查] ----------------
+            $display("  send a valid frame into RGMII RX ...");
+            build_small_frame();
+            clear_tx_capture();
+            send_frame();
+            wait (tx_frame_end == 1'b1);
+            #200;
+            $display("    captured %0d TX nibbles (= %0d bytes)", tx_nib_cnt, tx_nib_cnt/2);
+            assemble_tx();
+            if (tx_nib_cnt >= 68) begin
+                $display("    TX preamble : %02X %02X %02X %02X %02X %02X %02X %02X",
+                         txb[0], txb[1], txb[2], txb[3], txb[4], txb[5], txb[6], txb[7]);
+                $write("    TX frame    :");
+                for (n = 8; n < 34; n = n + 1) $write(" %02X", txb[n]);
+                $write("\n");
+            end
+
+            // MAC 互换
+            err = 0;
+            if (tx_nib_cnt != 68) err = err + 1;
+            else begin
+                for (n = 0; n < 6; n = n + 1)
+                    if (txb[8+n] !== content[6+n]) err = err + 1;   // 新目的 = 原源
+                for (n = 0; n < 6; n = n + 1)
+                    if (txb[14+n] !== content[n]) err = err + 1;    // 新源   = 原目的
+            end
+            chk("MAC swap (dst<->src)", err == 0);
+
+            // 内容最后一个字节 +1
+            exp_last = content[21] + 8'd1;
+            err = 0;
+            if (tx_nib_cnt != 68) err = err + 1;
+            else begin
+                if (txb[8+21] !== exp_last) err = err + 1;
+                for (n = 12; n < 21; n = n + 1)
+                    if (txb[8+n] !== content[n]) err = err + 1;
+            end
+            chk("payload last byte +1", err == 0);
+
+            // FCS residue
+            err = 0;
+            if (tx_nib_cnt != 68) err = err + 1;
+            else begin
+                crc_v = 32'hFFFFFFFF;
+                for (n = 8; n < 34; n = n + 1)
+                    crc_v = crc32_next(crc_v, txb[n]);
+                if (crc_v !== 32'hDEBB20E3) err = err + 1;
+            end
+            chk("TX frame FCS residue = 0xDEBB20E3", err == 0);
+
+            // ---- 统计：0001 01 01 ----
+            #2000;
+            fork
+                uart_send_byte(8'h12);
+                begin
+                    uart_recv_byte(rb0);
+                    uart_recv_byte(rb1);
+                    uart_recv_byte(rb2);
+                    uart_recv_byte(rb3);
+                end
+            join
+            $display("    stats = %02X%02X %02X %02X", rb0, rb1, rb2, rb3);
+            chk("UART 0x12 stats = 0001 01 01",
+                (rb0 === 8'h00) && (rb1 === 8'h01) &&
+                (rb2 === 8'h01) && (rb3 === 8'h01));
+        end
+    endtask
+
+    // =========================================================================
+    // 单帧反射检查（只做 MAC 互换 + FCS residue，用于切回验证）
+    // =========================================================================
+    task reflect_one;
+        integer n;
+        begin
+            build_small_frame();
+            clear_tx_capture();
+            send_frame();
+            wait (tx_frame_end == 1'b1);
+            #200;
+            assemble_tx();
+            err = 0;
+            if (tx_nib_cnt != 68) err = err + 1;
+            else begin
+                for (n = 0; n < 6; n = n + 1)
+                    if (txb[8+n] !== content[6+n]) err = err + 1;
+                crc_v = 32'hFFFFFFFF;
+                for (n = 8; n < 34; n = n + 1)
+                    crc_v = crc32_next(crc_v, txb[n]);
+                if (crc_v !== 32'hDEBB20E3) err = err + 1;
+            end
+            chk("reflect one frame after switch back", err == 0);
+            #2000;
+        end
+    endtask
+
+    // =========================================================================
+    // 切换 TB 侧 RXC 频率（配合 DUT 的 BUFGMUX 切换）
+    // =========================================================================
+    task set_rxc_rate;
+        input is_1g;
+        begin
+            rxc_half_ns = is_1g ? 4 : 20;
+            cap_1g      = is_1g;
+            cur_1g      = is_1g;
+            repeat (10) @(negedge rgmii_rxc);
+        end
+    endtask
+
+    // =========================================================================
+    // 等 PHY 重新初始化完成（phy_ready 先掉再起）
+    // =========================================================================
+    // 等重新初始化完成：先等出现新的 SMI 写（说明配置序列已开始），再等 phy_ready=1
+    task wait_reinit_done;
+        input integer base;
+        integer wait_us;
+        begin
+            wait_us = 0;
+            while ((smi_wr_n <= base) && (wait_us < 20000)) begin
+                #1000;
+                wait_us = wait_us + 1;
+            end
+            wait_us = 0;
+            while ((u_dut.phy_ready_ctrl !== 1'b1) && (wait_us < 20000)) begin
+                #1000;
+                wait_us = wait_us + 1;
+            end
+            #2000;
+            if (wait_us >= 20000) begin
+                $display("  !! wait_reinit_done TIMEOUT (phy_ready=%b smi_wr_n=%0d base=%0d)",
+                         u_dut.phy_ready_ctrl, smi_wr_n, base);
+                errors = errors + 1;
+            end
         end
     endtask
 
@@ -316,13 +738,13 @@ module tb_eth;
     // 主流程
     // =========================================================================
     initial begin
-        errors = 0;
-        sys_rst_n = 1'b0;
+        errors  = 0;
+        chk_no  = 1;
         uart_rxd  = 1'b1;
         rgmii_rxd = 4'd0;
         rgmii_rx_ctl = 1'b0;
 
-        // ---- 原始帧内容（26 字节线上帧 = 22 内容 + 4 FCS）----
+        // ---- 原始帧内容（22 字节）----
         for (i = 0; i < 32; i = i + 1) content[i] = 8'h00;
         for (i = 0; i < 6;  i = i + 1) content[i] = 8'hFF;        // 目的 MAC 广播
         content[6]  = 8'h24; content[7]  = 8'h4B; content[8]  = 8'hFE;
@@ -332,283 +754,290 @@ module tb_eth;
         content[17] = 8'h44; content[18] = 8'h45; content[19] = 8'h46;
         content[20] = 8'h47; content[21] = 8'h48;                  // 载荷 41..48
 
-        build_small_frame();                                       // 算 FCS、拆 nibble
+        build_small_frame();
 
         $display("");
         $display("==========================================================");
-        $display(" tb_eth : 100M RGMII frame reflect test");
+        $display(" tb_eth : dual-speed (1000M/100M) RGMII reflect + EEPROM test");
         $display("==========================================================");
-        $display(" origin frame (22B content + 4B FCS):");
-        $write("   content:");
+        $write("  origin frame content:");
         for (i = 0; i < 22; i = i + 1) $write(" %02X", content[i]);
-        $write("\n   fcs    : %08X\n", fcs_v);
-
-        // ---- 复位释放 ----
-        repeat (20) @(posedge sys_clk);
-        sys_rst_n = 1'b1;
+        $write("\n  fcs = %08X\n", fcs_v);
 
         // ---- 等 PHY 初始化完成 ----
-        wait (u_dut.phy_ready_r == 1'b1);
+        wait (u_dut.phy_ready_ctrl == 1'b1);
+        cur_1g = u_dut.spd_1g_ctrl;
+        cap_1g = cur_1g;
+        set_rxc_rate(cur_1g);
+        repeat (50) @(posedge sys_clk);
         $display("");
-        $display(" PHY ready. phy_rst_n=%b", phy_rst_n);
-        repeat (20) @(posedge sys_clk);
+        $display(" PHY ready. speed=%s  phy_rst_n=%b  smi_wr_n=%0d",
+                 cur_1g ? "1000M" : "100M", phy_rst_n, smi_wr_n);
 
-        // ---------------------------------------------------------------------
-        // [1] PHY 初始化 SMI 写：寄存器 0 ← 0x2100
-        //     64 位命令 = FFFFFFFF + ST/OP(0101) + PHYAD(00000) + REGAD(00000)
-        //                 + TA(10) + DATA(2100)
-        // ---------------------------------------------------------------------
-        if (md_cap === 64'hFFFFFFFF50022100) begin
-            $display("[CHECK 1] PHY init MDIO write : reg0 <= 0x2100 ...... OK");
+        // =====================================================================
+        // [1] 上电 PHY 配置序列检查
+        // =====================================================================
+        $display("");
+        $display("--- [1] power-up PHY config sequence (RTL8211E RGMII delay) ---");
+        smi_base = 0;
+        for (i = 0; i < smi_wr_n; i = i + 1)
+            $display("    SMI WR reg 0x%02X <= 0x%04X", smi_wr_reg[i], smi_wr_data[i]);
+        chk("PHY page7 select (0x1F=0x0007)",
+            smi_seq_find(smi_base, 5'h1F, 16'h0007) >= 0);
+        chk("RTL8211E reg 0x1C = 0x3000",
+            smi_seq_find(smi_base, 5'h1C, 16'h3000) >= 0);
+        chk("PHY page0 restore (0x1F=0x0000)",
+            smi_seq_find(smi_base, 5'h1F, 16'h0000) >= 0);
+        if (cur_1g) begin
+            chk("PHY reg9 = 0x0300 (1000BASE-T advert)",
+                smi_seq_find(smi_base, 5'h09, 16'h0300) >= 0);
+            chk("PHY BMCR = 0x1140 (AN enable)",
+                smi_seq_find(smi_base, 5'h00, 16'h1140) >= 0);
         end else begin
-            $display("[CHECK 1] PHY init MDIO write : got %016X, want FFFFFFFF50022100 ... FAIL",
-                     md_cap);
-            errors = errors + 1;
+            chk("PHY BMCR = 0x2100 (100M full duplex)",
+                smi_seq_find(smi_base, 5'h00, 16'h2100) >= 0);
         end
 
-        // ---------------------------------------------------------------------
-        // [2] 坏 FCS 的帧应被丢弃：不回发，crc_errors +1
-        // ---------------------------------------------------------------------
+        // =====================================================================
+        // [2] EEPROM 默认值 0xFF → 速率设置 100M
+        // =====================================================================
         $display("");
-        $display(" send a frame with corrupted FCS (should be dropped) ...");
-        wire_n[60] = wire_n[60] ^ 4'h1;         // 把 FCS 第一个字节的低 nibble 改错
-        send_frame();
-        #20000;                                  // 20us 足够判断有没有误发
-        if ((tx_nib_cnt == 0) && (u_dut.crc_errors == 8'd1))
-            $display("[CHECK 2] bad-FCS frame dropped, crc_errors=1 ......... OK");
-        else begin
-            $display("[CHECK 2] bad-FCS frame: tx_nib_cnt=%0d crc_errors=%0d ... FAIL",
-                     tx_nib_cnt, u_dut.crc_errors);
-            errors = errors + 1;
-        end
-
-        // ---------------------------------------------------------------------
-        // [3] 超长帧（>256 字节）应被丢弃：不回发，oversize 计数 +1
-        // ---------------------------------------------------------------------
-        $display("");
-        $display(" send an oversize frame (308B on wire) ...");
-        build_big_frame();
-        send_frame();
-        #20000;
-        if ((tx_nib_cnt == 0) && (u_dut.oversize_cnt == 8'd1))
-            $display("[CHECK 3] oversize frame dropped, oversize=1 .......... OK");
-        else begin
-            $display("[CHECK 3] oversize frame: tx_nib_cnt=%0d oversize=%0d ... FAIL",
-                     tx_nib_cnt, u_dut.oversize_cnt);
-            errors = errors + 1;
-        end
-
-        // ---------------------------------------------------------------------
-        // 恢复正确帧，灌一帧到 RGMII RX
-        // ---------------------------------------------------------------------
-        build_small_frame();
-        $display("");
-        $display(" send a valid frame into RGMII RX ...");
-        send_frame();
-
-        // ---------------------------------------------------------------------
-        // 等回发帧抓完
-        // ---------------------------------------------------------------------
-        wait (tx_frame_end == 1'b1);
-        #200;
-
-        $display(" captured %0d TX nibbles (= %0d bytes)", tx_nib_cnt, tx_nib_cnt/2);
-
-        // 把 nibble 拼回字节
-        if (tx_nib_cnt >= 68) begin
-            for (i = 0; i < 34; i = i + 1)
-                tx_b[i] = {txn[2*i+1], txn[2*i]};
-            $display(" TX preamble : %02X %02X %02X %02X %02X %02X %02X %02X",
-                     tx_b[0], tx_b[1], tx_b[2], tx_b[3],
-                     tx_b[4], tx_b[5], tx_b[6], tx_b[7]);
-            $write(" TX frame    :");
-            for (i = 8; i < 34; i = i + 1) $write(" %02X", tx_b[i]);
-            $write("\n");
-        end
-
-        $display("");
-        $display("----------------------------------------------------------");
-
-        // ---------------------------------------------------------------------
-        // [4] MAC 互换
-        // ---------------------------------------------------------------------
-        err = 0;
-        if (tx_nib_cnt != 68) err = err + 1;
-        else begin
-            for (i = 0; i < 6; i = i + 1)
-                if (tx_b[8+i] !== content[6+i]) err = err + 1;   // 新目的 = 原源
-            for (i = 0; i < 6; i = i + 1)
-                if (tx_b[14+i] !== content[i]) err = err + 1;    // 新源   = 原目的
-        end
-        if (err == 0)
-            $display("[CHECK 4] MAC swap (dst<->src) ................ OK");
-        else begin
-            $display("[CHECK 4] MAC swap (dst<->src) ................ FAIL (%0d bytes)", err);
-            errors = errors + 1;
-        end
-
-        // ---------------------------------------------------------------------
-        // [5] 帧内容最后一个字节 +1，其余载荷不变
-        //     frame_len=26 → 最后一个内容字节是内容索引 21（对应 TX 字节 8+21）
-        // ---------------------------------------------------------------------
-        exp_last = content[21] + 8'd1;
-        err = 0;
-        if (tx_nib_cnt != 68) err = err + 1;
-        else begin
-            if (tx_b[8+21] !== exp_last) err = err + 1;
-            for (i = 12; i < 21; i = i + 1)                       // type + 前 7 字节载荷不变
-                if (tx_b[8+i] !== content[i]) err = err + 1;
-        end
-        if (err == 0)
-            $display("[CHECK 5] payload last byte +1 (0x%02X->0x%02X) ........ OK",
-                     content[21], exp_last);
-        else begin
-            $display("[CHECK 5] payload last byte +1 (0x%02X->0x%02X) ........ FAIL",
-                     content[21], exp_last);
-            errors = errors + 1;
-        end
-
-        // ---------------------------------------------------------------------
-        // [6] 回发帧 FCS：整帧(内容+FCS) 再算 CRC 应得 residue 0xDEBB20E3
-        // ---------------------------------------------------------------------
-        err = 0;
-        if (tx_nib_cnt != 68) err = err + 1;
-        else begin
-            crc_v = 32'hFFFFFFFF;
-            for (i = 8; i < 34; i = i + 1)
-                crc_v = crc32_next(crc_v, tx_b[i]);
-            if (crc_v !== 32'hDEBB20E3) err = err + 1;
-        end
-        if (err == 0)
-            $display("[CHECK 6] TX frame FCS residue = 0xDEBB20E3 ........... OK");
-        else begin
-            $display("[CHECK 6] TX frame FCS residue = 0x%08X (want DEBB20E3) FAIL", crc_v);
-            errors = errors + 1;
-        end
-
-        // ---------------------------------------------------------------------
-        // [7] UART 命令 0x10：读 PHY 寄存器 0（PHYAD=0, REGAD=0）
-        //     期望回 2 字节 0x21 0x00（高字节在前）
-        // ---------------------------------------------------------------------
-        $display("");
-        $display(" send UART cmd 0x10 00 00 (SMI read PHY reg0) ...");
-        uart_send_byte(8'h10);
-        uart_send_byte(8'h00);
-        uart_send_byte(8'h00);
-        uart_recv_byte(rb0);
-        uart_recv_byte(rb1);
-
-        if ((rb0 === 8'h21) && (rb1 === 8'h00))
-            $display("[CHECK 7] UART 0x10 SMI read reg0 = 0x%02X%02X ......... OK", rb0, rb1);
-        else begin
-            $display("[CHECK 7] UART 0x10 SMI read reg0 = 0x%02X%02X (want 0x2100) FAIL",
-                     rb0, rb1);
-            errors = errors + 1;
-        end
-
-        // ---------------------------------------------------------------------
-        // [8] UART 命令 0x14：重新走一遍 PHY 复位/配置流程
-        //     期望：回 0xAA；phy_rst_n 再次拉低 → phy_ready 重新拉高；
-        //           SMI 重新写 reg0 = 0x2100（PHY 模型再次记录到该命令）
-        // ---------------------------------------------------------------------
-        $display("");
-        $display(" send UART cmd 0x14 (re-init PHY) ...");
-        phy_rst_seen = 1'b0;
-        // 0x14 的应答几乎是立刻就发（不像 0x10 要等 SMI 读），
-        // 所以"发送命令"和"接收应答"必须并行，否则会错过应答的起始位
+        $display("--- [2] UART 0x15 read speed setting (EEPROM[0]=0xFF) ---");
         fork
-            uart_send_byte(8'h14);
+            uart_send_byte(8'h15);
             uart_recv_byte(rb0);
+        join
+        $display("  reply = %02X", rb0);
+        chk("0x15 speed setting = 00 (0xFF -> 100M)", rb0 === 8'h00);
+        chk("speed setting parse matches EEPROM default", (cur_1g === 1'b0) || (SPEED_FORCE != 0));
+
+        // =====================================================================
+        // [3][4] SMI 读 reg0 / 写 reg0x1F
+        // =====================================================================
+        $display("");
+        $display("--- [3][4] UART 0x10 SMI read reg0 / 0x11 SMI write ---");
+        fork
             begin
-                wait (phy_rst_seen == 1'b1);           // phy_rst_n 再次拉低
-                wait (u_dut.phy_ready_r == 1'b1);      // 初始化重新完成
+                uart_send_byte(8'h10);
+                uart_send_byte(8'h00);
+                uart_send_byte(8'h00);
+            end
+            begin
+                uart_recv_byte(rb0);
+                uart_recv_byte(rb1);
             end
         join
+        $display("  reg0 = %02X%02X", rb0, rb1);
+        chk("0x10 SMI read reg0", ((rb0 === 8'h21) && (rb1 === 8'h00)) ||
+                                  ((rb0 === 8'h11) && (rb1 === 8'h40)));
 
-        if ((rb0 === 8'hAA) && (md_cap === 64'hFFFFFFFF50022100))
-            $display("[CHECK 8] UART 0x14 re-init PHY (reply AA, cfg rewritten) OK");
-        else begin
-            $display("[CHECK 8] UART 0x14 re-init: reply=%02X md_cap=%016X ... FAIL",
-                     rb0, md_cap);
-            errors = errors + 1;
-        end
-
-        // ---------------------------------------------------------------------
-        // [9] UART 命令 0x11：SMI 写 PHY 寄存器 0 = 0x1140
-        //     期望：回 0xAA；PHY 模型再次记录到 64 位写命令
-        // ---------------------------------------------------------------------
-        $display("");
-        $display(" send UART cmd 0x11 00 00 11 40 (SMI write reg0) ...");
-        uart_send_byte(8'h11);
-        uart_send_byte(8'h00);
-        uart_send_byte(8'h00);
-        uart_send_byte(8'h11);
-        uart_send_byte(8'h40);
-        uart_recv_byte(rb0);
-
-        if ((rb0 === 8'hAA) && (md_cap === 64'hFFFFFFFF50021140))
-            $display("[CHECK 9] UART 0x11 SMI write reg0=0x1140 ........... OK");
-        else begin
-            $display("[CHECK 9] UART 0x11 write: reply=%02X md_cap=%016X ... FAIL",
-                     rb0, md_cap);
-            errors = errors + 1;
-        end
-
-        // ---------------------------------------------------------------------
-        // [10] UART 命令 0x12：读统计 4 字节
-        //      rx_frames[15:8] rx_frames[7:0] crc_errors tx_frames
-        //      此时应为 00 01 01 01（收到 1 个好帧、1 个坏 CRC、反射 1 帧）
-        // ---------------------------------------------------------------------
-        $display("");
-        $display(" send UART cmd 0x12 (read stats) ...");
-        // 0x12 的应答也是立刻就发，收发并行才不会错过起始位
+        smi_base = smi_wr_n;
         fork
-            uart_send_byte(8'h12);
+            begin
+                uart_send_byte(8'h11);
+                uart_send_byte(8'h00);
+                uart_send_byte(8'h1F);
+                uart_send_byte(8'h00);
+                uart_send_byte(8'h00);
+            end
+            uart_recv_byte(rb0);
+        join
+        $display("  reply = %02X  last SMI write = reg 0x%02X <= 0x%04X",
+                 rb0, smi_wr_reg[smi_base], smi_wr_data[smi_base]);
+        chk("0x11 SMI write page0 (0x1F=0x0000)",
+            (rb0 === 8'hAA) && (smi_seq_find(smi_base, 5'h1F, 16'h0000) >= 0));
+
+        // =====================================================================
+        // [5][6][7] EEPROM 原始读写
+        // =====================================================================
+        $display("");
+        $display("--- [5][6][7] EEPROM raw read/write (0x17 / 0x18) ---");
+        fork
+            begin
+                uart_send_byte(8'h17);
+                uart_send_byte(8'h10);
+            end
+            uart_recv_byte(rb0);
+        join
+        $display("  EEPROM[0x10] = %02X", rb0);
+        chk("0x17 EEPROM[0x10] = 0xFF (new chip)", rb0 === 8'hFF);
+
+        fork
+            begin
+                uart_send_byte(8'h18);
+                uart_send_byte(8'h10);
+                uart_send_byte(8'h5A);
+            end
+            uart_recv_byte(rb0);
+        join
+        chk("0x18 EEPROM write ACK", rb0 === 8'hAA);
+
+        fork
+            begin
+                uart_send_byte(8'h17);
+                uart_send_byte(8'h10);
+            end
+            uart_recv_byte(rb0);
+        join
+        $display("  EEPROM[0x10] readback = %02X", rb0);
+        chk("0x17 EEPROM readback = 0x5A", rb0 === 8'h5A);
+
+        // =====================================================================
+        // [8] 链路状态 0x19
+        // =====================================================================
+        $display("");
+        $display("--- [8] UART 0x19 link status ---");
+        fork
+            uart_send_byte(8'h19);
             begin
                 uart_recv_byte(rb0);
                 uart_recv_byte(rb1);
                 uart_recv_byte(rb2);
-                uart_recv_byte(rb3);
             end
         join
+        $display("  link status: speed_byte=%02X link=%02X duplex=%02X", rb0, rb1, rb2);
+        chk("0x19 speed byte bit1 == configured 1G",
+            ((rb0 & 8'h02) != 8'h00) == cur_1g);
+        chk("0x19 link up flag", (rb1 & 8'h01) == 8'h01);
+        chk("0x19 full duplex flag", (rb2 & 8'h01) == 8'h01);
 
-        if ((rb0 === 8'h00) && (rb1 === 8'h01) &&
-            (rb2 === 8'h01) && (rb3 === 8'h01))
-            $display("[CHECK 10] UART 0x12 stats = %02X%02X %02X %02X ......... OK",
-                     rb0, rb1, rb2, rb3);
-        else begin
-            $display("[CHECK 10] UART 0x12 stats = %02X%02X %02X %02X (want 0001 01 01) FAIL",
-                     rb0, rb1, rb2, rb3);
-            errors = errors + 1;
+        // =====================================================================
+        // [9] 0x14 重新初始化 PHY
+        // =====================================================================
+        $display("");
+        $display("--- [9] UART 0x14 re-init PHY ---");
+        smi_base = smi_wr_n;
+        rst_cnt0 = phy_rst_cnt;
+        fork
+            uart_send_byte(8'h14);
+            uart_recv_byte(rb0);
+        join
+        wait_reinit_done(smi_base);
+        $display("  reply=%02X phy_rst_cnt=%0d new smi writes=%0d",
+                 rb0, phy_rst_cnt - rst_cnt0, smi_wr_n - smi_base);
+        chk("0x14 reply AA + phy_rst_n toggled", (rb0 === 8'hAA) && (phy_rst_cnt > rst_cnt0));
+        chk("0x14 config sequence rerun (0x1F=7, 0x1C=0x3000)",
+            (smi_seq_find(smi_base, 5'h1F, 16'h0007) >= 0) &&
+            (smi_seq_find(smi_base, 5'h1C, 16'h3000) >= 0));
+
+        // =====================================================================
+        // [10]~[15] 速率 A 完整反射检查
+        // =====================================================================
+        $display("");
+        $display("========== rate A = %s : reflect tests ==========", cur_1g ? "1000M" : "100M");
+        reflect_group();
+
+        // =====================================================================
+        // [16][17] 0x16 切换速率
+        // =====================================================================
+        $display("");
+        $display("--- [16] UART 0x16 write speed setting -> switch to %s ---",
+                 cur_1g ? "100M" : "1000M");
+        smi_base = smi_wr_n;
+        fork
+            begin
+                uart_send_byte(8'h16);
+                uart_send_byte(cur_1g ? 8'h00 : 8'h01);
+            end
+            uart_recv_byte(rb0);
+        join
+        set_rxc_rate(~cur_1g);              // TB 侧 RXC 换频
+        wait_reinit_done(smi_base);
+        $display("  reply=%02X speed_1g=%b smi writes=%0d",
+                 rb0, u_dut.spd_1g_ctrl, smi_wr_n - smi_base);
+        chk("0x16 reply AA + BUFGMUX switched",
+            (rb0 === 8'hAA) && (u_dut.spd_1g_ctrl === cur_1g));
+
+        $display("--- [17] new config sequence + 0x15 speed setting ---");
+        for (i = smi_base; i < smi_wr_n; i = i + 1)
+            $display("    SMI WR reg 0x%02X <= 0x%04X", smi_wr_reg[i], smi_wr_data[i]);
+        chk("new config 0x1F=7 / 0x1C=0x3000",
+            (smi_seq_find(smi_base, 5'h1F, 16'h0007) >= 0) &&
+            (smi_seq_find(smi_base, 5'h1C, 16'h3000) >= 0));
+        if (cur_1g) begin
+            chk("new config reg9=0x0300 + BMCR=0x1140",
+                (smi_seq_find(smi_base, 5'h09, 16'h0300) >= 0) &&
+                (smi_seq_find(smi_base, 5'h00, 16'h1140) >= 0));
+        end else begin
+            chk("new config BMCR=0x2100",
+                smi_seq_find(smi_base, 5'h00, 16'h2100) >= 0);
         end
 
-        // ---------------------------------------------------------------------
-        // [11] UART 命令 0x13：清统计 → 回 0xAA，计数器归零
-        // ---------------------------------------------------------------------
+        fork
+            uart_send_byte(8'h15);
+            uart_recv_byte(rb0);
+        join
+        $display("  0x15 speed setting = %02X", rb0);
+        chk("0x15 speed setting reflects EEPROM[0] write",
+            rb0 === (cur_1g ? 8'h01 : 8'h00));
+
+        // =====================================================================
+        // [18]~[23] 速率 B 完整反射检查
+        // =====================================================================
         $display("");
-        $display(" send UART cmd 0x13 (clear stats) ...");
+        $display("========== rate B = %s : reflect tests ==========", cur_1g ? "1000M" : "100M");
+        reflect_group();
+
+        // =====================================================================
+        // [24] 新速率下 0x19
+        // =====================================================================
+        $display("");
+        $display("--- [24] UART 0x19 link status at %s ---", cur_1g ? "1000M" : "100M");
+        fork
+            uart_send_byte(8'h19);
+            begin
+                uart_recv_byte(rb0);
+                uart_recv_byte(rb1);
+                uart_recv_byte(rb2);
+            end
+        join
+        $display("  link status: speed_byte=%02X link=%02X duplex=%02X", rb0, rb1, rb2);
+        chk("0x19 speed byte matches new rate",
+            ((rb0 & 8'h02) != 8'h00) == cur_1g);
+        chk("0x19 link/duplex at new rate",
+            ((rb1 & 8'h01) == 8'h01) && ((rb2 & 8'h01) == 8'h01));
+
+        // =====================================================================
+        // [25] 0x16 切回速率 A
+        // =====================================================================
+        $display("");
+        $display("--- [25] UART 0x16 switch back to %s ---", cur_1g ? "100M" : "1000M");
+        smi_base = smi_wr_n;
+        fork
+            begin
+                uart_send_byte(8'h16);
+                uart_send_byte(cur_1g ? 8'h00 : 8'h01);
+            end
+            uart_recv_byte(rb0);
+        join
+        set_rxc_rate(~cur_1g);
+        wait_reinit_done(smi_base);
+        $display("  reply=%02X speed_1g=%b", rb0, u_dut.spd_1g_ctrl);
+        chk("0x16 switch back ACK + BUFGMUX",
+            (rb0 === 8'hAA) && (u_dut.spd_1g_ctrl === cur_1g));
+        reflect_one();
+
+        // =====================================================================
+        // [26] 清统计
+        // =====================================================================
+        $display("");
+        $display("--- [26] UART 0x13 clear stats ---");
         fork
             uart_send_byte(8'h13);
             uart_recv_byte(rb0);
         join
+        #2000;
+        chk("0x13 clear stats",
+            (rb0 === 8'hAA) && (u_dut.rx_frames == 16'd0) &&
+            (u_dut.crc_errors == 8'd0) && (u_dut.tx_frames == 8'd0));
 
-        if ((rb0 === 8'hAA) && (u_dut.rx_frames == 16'd0) &&
-            (u_dut.crc_errors == 8'd0) && (u_dut.tx_frames == 8'd0))
-            $display("[CHECK 11] UART 0x13 clear stats .................... OK");
-        else begin
-            $display("[CHECK 11] UART 0x13 clear stats: reply=%02X rx=%0d crc=%0d tx=%0d FAIL",
-                     rb0, u_dut.rx_frames, u_dut.crc_errors, u_dut.tx_frames);
-            errors = errors + 1;
-        end
-
-        // ---------------------------------------------------------------------
-        // 统计信息
-        // ---------------------------------------------------------------------
+        // =====================================================================
+        // 结果
+        // =====================================================================
         $display("");
-        $display(" stats (after 0x13 clear): rx_frames=%0d crc_errors=%0d tx_frames=%0d oversize=%0d",
+        $display(" final speed = %s, rx_frames=%0d crc_errors=%0d tx_frames=%0d oversize=%0d",
+                 cur_1g ? "1000M" : "100M",
                  u_dut.rx_frames, u_dut.crc_errors, u_dut.tx_frames, u_dut.oversize_cnt);
-        $display(" dut   : frame_len=%0d crc_ok=%b", u_dut.frame_len, u_dut.crc_ok);
-
         $display("");
         $display("==========================================================");
         if (errors == 0)
@@ -622,7 +1051,7 @@ module tb_eth;
 
     // 超时保护
     initial begin
-        #5_000_000;
+        #30_000_000;
         $display("");
         $display(" TIMEOUT !!!");
         $display("==========================================================");
