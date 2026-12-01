@@ -1,0 +1,38 @@
+# ══════════════════ Vivado 生成物（一律不提交）══════════════════
+*.jou
+*.log
+*.str
+*.pb
+*.wdb
+*.wcfg
+*.dcp
+*.bit
+*.bin
+*.rpt
+*.ltx
+*.xpr
+*.xpr.dep
+*.xpr.orig
+.Xil/
+*.cache/
+*.runs/
+*.hw/
+*.sim/
+*.ip_user_files/
+*.gen/
+vivado_*.backup.*
+build/
+
+# 例外：examples/*/data 下的 .bin 是测试向量（输入），必须提交
+!examples/*/data/*.bin
+
+# ══════════════════ Python ══════════════════
+__pycache__/
+*.pyc
+
+# ══════════════════ 系统 / 编辑器 ══════════════════
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
