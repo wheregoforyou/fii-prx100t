@@ -1,0 +1,11 @@
+# 统一行尾，避免 Windows/Linux 来回换行造成的假改动
+* text=auto eol=lf
+
+# 二进制文件不做换行转换
+*.pdf  binary
+*.bin  binary
+*.bit  binary
+*.dcp  binary
+*.png  binary
+*.jpg  binary
+*.xdc  text eol=lf
