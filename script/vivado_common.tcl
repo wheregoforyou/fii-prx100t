@@ -1,16 +1,22 @@
 # =============================================================================
-# vivado_common.tcl —— 示例工程通用构建函数
+# vivado_common.tcl -- shared build function for all examples (non-project flow)
 #
-# 在 examples/<xx>/build.tcl 里这样用：
+# Why not create a Vivado project (.xpr)?
+#   * .xpr records filesets/hierarchy/paths; it is fragile across machines
+#   * Non-project flow depends only on the source list -> fully reproducible,
+#     and produces no project files that need to be committed
+#
+# Usage in examples/<xx>/build.tcl:
 #     set EXAMPLE_DIR [file normalize [file dirname [info script]]]
 #     set REPO_ROOT   [file normalize [file join $EXAMPLE_DIR .. ..]]
 #     source [file join $REPO_ROOT script vivado_common.tcl]
 #     fii_build -name xxx -top top -example $EXAMPLE_DIR \
 #               -sources [list ...] -constraints [list ...]
 #
-# 设计原则：
-#   · 不提交 .xpr —— 每次构建都从 Tcl 重新生成工程，任何机器可复现
-#   · 产物统一落在 <example>/build/（已 gitignore）
+# Output: <example>/build/<name>.bit   (build/ is gitignored)
+#
+# IMPORTANT: keep this file ASCII-only. Non-ASCII characters in Tcl strings
+#            can crash Vivado's Tcl interpreter ("TclStackFree" error).
 # =============================================================================
 
 proc fii_build {args} {
@@ -25,51 +31,55 @@ proc fii_build {args} {
     }
     array set o $args
 
-    foreach k {-name -top -example} {
-        if {$o($k) eq ""} { error "fii_build: 缺少参数 $k" }
+    if {$o(-top) eq ""} { error "fii_build: missing -top" }
+    if {[llength $o(-sources)] == 0} { error "fii_build: -sources is empty" }
+
+    set out_dir [file normalize [file join $o(-example) build]]
+    file mkdir $out_dir
+
+    puts ">>> build $o(-name)"
+    puts ">>>   part    : $o(-part)"
+    puts ">>>   top     : $o(-top)"
+    puts ">>>   out dir : $out_dir"
+
+    # ---- check every input exists (fail early with a clear message) ----------
+    foreach f $o(-sources) {
+        if {![file exists $f]} { error "source not found: $f" }
     }
-    if {[llength $o(-sources)] == 0} { error "fii_build: -sources 为空" }
-
-    set build_dir [file normalize [file join $o(-example) build]]
-    set proj_dir  [file join $build_dir $o(-name)]
-    file mkdir $build_dir
-
-    puts ">>> 构建 $o(-name)"
-    puts ">>>   part : $o(-part)"
-    puts ">>>   top  : $o(-top)"
-    puts ">>>   工程 : $proj_dir"
-
-    # 每次干净重建，避免残留工程文件导致的差异
-    if {[file exists $proj_dir]} { file delete -force $proj_dir }
-    create_project $o(-name) $proj_dir -part $o(-part) -force
-
-    add_files -norecurse $o(-sources)
-    if {[llength $o(-constraints)] > 0} {
-        add_files -fileset constrs_1 -norecurse $o(-constraints)
-    }
-    set_property top $o(-top) [current_fileset]
-    update_compile_order -fileset sources_1
-
-    puts ">>> 综合 ..."
-    catch { reset_run synth_1 }
-    launch_runs synth_1 -jobs $o(-jobs)
-    wait_on_run synth_1
-    if {[get_property PROGRESS [get_runs synth_1]] ne "100%"} {
-        error "综合失败，见 $proj_dir/$o(-name).runs/synth_1/runme.log"
+    foreach f $o(-constraints) {
+        if {![file exists $f]} { error "constraint not found: $f" }
     }
 
-    puts ">>> 实现 + 生成比特流 ..."
-    launch_runs impl_1 -to_step write_bitstream -jobs $o(-jobs)
-    wait_on_run impl_1
-    if {[get_property PROGRESS [get_runs impl_1]] ne "100%"} {
-        error "实现失败，见 $proj_dir/$o(-name).runs/impl_1/runme.log"
+    # ---- read sources and constraints ---------------------------------------
+    foreach f $o(-sources)     { read_verilog $f }
+    foreach f $o(-constraints) { read_xdc     $f }
+    puts ">>> loaded [llength $o(-sources)] source file(s), [llength $o(-constraints)] constraint file(s)"
+
+    # ---- synthesis -----------------------------------------------------------
+    puts ">>> synthesis ..."
+    synth_design -top $o(-top) -part $o(-part)
+    write_checkpoint -force [file join $out_dir "${o(-name)}_synth.dcp"]
+
+    # ---- implementation ------------------------------------------------------
+    puts ">>> implementation (opt / place / route) ..."
+    opt_design
+    place_design
+    route_design
+    write_checkpoint -force [file join $out_dir "${o(-name)}_route.dcp"]
+
+    catch {
+        report_timing_summary -file [file join $out_dir "${o(-name)}_timing.rpt"]
     }
 
-    set bit [file join $proj_dir "$o(-name).runs" impl_1 "$o(-top).bit"]
+    # ---- bitstream -----------------------------------------------------------
+    set bit [file join $out_dir "${o(-name)}.bit"]
+    puts ">>> write bitstream ..."
+    write_bitstream -force $bit
+
     puts ""
     puts "=================================================="
-    puts " 构建完成：$bit"
-    puts " 烧录：Tools → Open Hardware Manager → Program Device"
+    puts " DONE : $bit"
+    puts " Program : Vivado -> Open Hardware Manager -> Program Device"
     puts "=================================================="
     return $bit
 }

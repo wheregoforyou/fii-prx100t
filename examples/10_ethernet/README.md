@@ -144,11 +144,46 @@ PC 收到反射帧后应满足：
 
 | 模块 | 状态 |
 |---|---|
-| `rtl/crc32_eth.v` | ✅ 写完，仿真验证（标准 CRC-32 check 值 0xCBF43926） |
-| `rtl/mdio_master.v` | ✅ 写完，仿真验证（PHY 模型读回） |
-| `rtl/rgmii_rx.v` / `rgmii_tx.v` | ⬜ |
-| `rtl/eth_rx.v` / `eth_tx.v` | ⬜ |
-| `rtl/frame_reflect.v` | ⬜ |
-| `rtl/top.v` + XDC | ⬜ |
-| `host/eth_test.py` | ⬜ |
-| 上板验证 | ⬜ |
+| `rtl/crc32_eth.v` | ✅ 仿真验证（标准 check 0xCBF43926、residue 0xDEBB20E3） |
+| `rtl/mdio_master.v` | ✅ 仿真验证 + 上板读 PHY ID 成功 |
+| `rtl/clk_25m.v` | ✅ MMCM 50→25MHz |
+| `rtl/rgmii_rx.v` / `rgmii_tx.v` | ✅ 上板 100M 收发正常 |
+| `rtl/eth_rx.v` / `eth_tx.v` | ✅ CRC 校验 + 反射变换正常 |
+| `rtl/eth_top.v` + XDC | ✅ |
+| `host/eth_test.py` | ✅ 交互式工具 |
+| 上板验证 | ✅ **2026-12-01 PASS** |
+
+---
+
+## 九、实测结果（2026-12-01，实物板）
+
+| 项 | 结果 |
+|---|---|
+| PHY | **RTL8211E**，ID `0x001C C915` |
+| 链路 | 板子初始化后写 reg0=0x2100，PC 网卡从 1000M 降到 **100 Mbps** ✅ |
+| 接收 | 板子 RX 计数正常递增，CRC 错 = 0 |
+| 反射 | 60 字节帧：MAC 互换 ✅、末字节 `0x6E→0x6F` ✅、长度不变 ✅ |
+| FCS | PC 网卡接受反射帧（FCS 错会被静默丢弃）→ 证明 FPGA 重算的 CRC 正确 ✅ |
+| SMI | 经 UART 读 reg0/1/2/3 全部正常 |
+
+自检输出：
+
+```text
+[1/4] SMI 读 PHY ID      PHY ID = 0x001CC915
+[2/4] 统计清零
+[3/4] 帧回环校验         [OK] 长度 / MAC 互换 / 末字节+1   结果: PASS ✓
+[4/4] 统计复查           RX=1  CRC错=0  TX=1
+ 自检结果: PASS
+```
+
+### 上板踩到的坑
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 22 字节帧收不到回环 | 低于以太网最小帧长 60 字节，网卡会填充/丢弃 | 测试帧用 ≥60 字节（`frames/test60.txt`） |
+| 先发帧再抓包收不到 | 板子反射只需几百 µs，抓包晚开就会漏 | 工具改为**先开 AsyncSniffer 再发帧** |
+| Vivado 构建报 `TclStackFree` | **工程路径含中文**，Vivado 的 Tcl 解释器崩溃 | 构建时用 ASCII 路径（见下方注意） |
+
+> ⚠️ **构建注意**：Vivado 对非 ASCII 路径支持不好。仓库可以放在任何位置，
+> 但 `build.tcl` 建议在纯英文路径下执行，否则可能出现 Tcl 崩溃或源文件被自动禁用。
+
