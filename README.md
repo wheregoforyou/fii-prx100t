@@ -21,7 +21,7 @@
 | 07 | I2C EEPROM | AT24C02 | ⬜ | `examples/07_i2c_eeprom` |
 | 08 | 异步 SRAM | 2 片 | ⬜ | `examples/08_sram` |
 | 09 | DDR3 | MIG | ⬜ | `examples/09_ddr3` |
-| 10 | 千兆以太网 | RTL8211 / RGMII | ⬜ | `examples/10_ethernet` |
+| 10 | 以太网 | RTL8211E / RGMII 100M | ✅ | `examples/10_ethernet` |
 | 11 | HDMI 输入 | 板载接收芯片 | ⬜ | `examples/11_hdmi_in` |
 | 12 | TFT LCD | 板载屏接口 | ⬜ | `examples/12_tft` |
 | 13 | 触摸屏 | TPEN | ⬜ | `examples/13_touch` |
