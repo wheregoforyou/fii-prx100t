@@ -67,7 +67,10 @@ module eth_top #(
     parameter integer LED_CYCLES       = 12_500_000,
     parameter integer I2C_DIV          = 625,
     parameter integer EEPROM_WR_CYCLES = 700_000,
-    parameter integer CFG_DELAY_CYCLES = 125_000
+    parameter integer CFG_DELAY_CYCLES = 125_000,
+    // 0x1A 测频窗口（clk125 周期数）：默认 125000 = 1ms；
+    // 仿真时 TB 会调小（如 1250 = 10us）以缩短仿真时间
+    parameter integer FREQ_WIN_CYCLES  = 125_000
 )(
     input  wire        sys_clk,
     input  wire        uart_rxd,
@@ -303,6 +306,102 @@ module eth_top #(
                 tx_frames <= tx_frames + 1'b1;
         end
     end
+    // =========================================================================
+    // 3b. 诊断计数器（UART 0x1A 用）
+    //   · phy 域 32bit 自由计数器，输出格雷码（跨时钟域安全：每次只变 1 bit）
+    //   · phy 域 32bit rx_valid 字节计数（32 位饱和），同样格雷码跨域
+    //   · ctrl 域 2FF 同步格雷码 → 转二进制
+    //   · ctrl 域每 FREQ_WIN_CYCLES 个 clk125（默认 125000 = 1ms）做一次窗口测频：
+    //       phy_freq_1ms = 窗口内 phy_clk 的周期数（125MHz→≈125000，25MHz→≈25000）
+    // =========================================================================
+    function [31:0] bin2gray32;
+        input [31:0] b;
+        begin
+            bin2gray32 = b ^ (b >> 1);
+        end
+    endfunction
+
+    function [31:0] gray2bin32;
+        // 格雷码 → 二进制：b[i] = XOR(g[31:i])
+        // 用"前缀异或"的对数级写法（5 级），避免 32 级串行异或链在 125MHz 下时序不收敛
+        input [31:0] g;
+        reg [31:0] s1, s2, s3, s4, s5;
+        begin
+            s1 = g  ^ {1'b0,  g[31:1]};
+            s2 = s1 ^ {2'b0,  s1[31:2]};
+            s3 = s2 ^ {4'b0,  s2[31:4]};
+            s4 = s3 ^ {8'b0,  s3[31:8]};
+            s5 = s4 ^ {16'b0, s4[31:16]};
+            gray2bin32 = s5;
+        end
+    endfunction
+
+    // ---- phy 域：自由计数器 ----
+    reg  [31:0] phy_free_cnt;
+    always @(posedge phy_clk or negedge rst_phy_n) begin
+        if (!rst_phy_n) phy_free_cnt <= 32'd0;
+        else            phy_free_cnt <= phy_free_cnt + 1'b1;
+    end
+    wire [31:0] phy_free_gray = bin2gray32(phy_free_cnt);
+
+    // ---- phy 域：rx_valid 字节计数（32 位饱和）----
+    //   注意：rgmii_rx 每帧会额外给 1 个 rx_ctl=0 的结束标记拍，
+    //   所以每帧的增量 = 线上字节数 + 1
+    reg [31:0] rx_byte_cnt_phy;
+    always @(posedge phy_clk or negedge rst_phy_n) begin
+        if (!rst_phy_n)
+            rx_byte_cnt_phy <= 32'd0;
+        else if (rx_valid && (rx_byte_cnt_phy != 32'hFFFFFFFF))
+            rx_byte_cnt_phy <= rx_byte_cnt_phy + 1'b1;
+    end
+    wire [31:0] rx_byte_gray = bin2gray32(rx_byte_cnt_phy);
+
+    // ---- ctrl 域：格雷码 2FF 同步 + 转二进制 ----
+    reg [31:0] phy_free_g1, phy_free_g2;
+    reg [31:0] rx_byte_g1, rx_byte_g2;
+    always @(posedge clk125 or negedge rst_ctrl_n) begin
+        if (!rst_ctrl_n) begin
+            phy_free_g1 <= 32'd0;
+            phy_free_g2 <= 32'd0;
+            rx_byte_g1  <= 32'd0;
+            rx_byte_g2  <= 32'd0;
+        end else begin
+            phy_free_g1 <= phy_free_gray;
+            phy_free_g2 <= phy_free_g1;
+            rx_byte_g1  <= rx_byte_gray;
+            rx_byte_g2  <= rx_byte_g1;
+        end
+    end
+    wire [31:0] phy_free_bin = gray2bin32(phy_free_g2);
+    wire [31:0] rx_byte_ctrl = gray2bin32(rx_byte_g2);
+
+    // 再打一拍：把"格雷转二进制"和"窗口做差"分成两级，125MHz 下更容易收敛
+    reg  [31:0] phy_free_ctrl;
+    always @(posedge clk125 or negedge rst_ctrl_n) begin
+        if (!rst_ctrl_n) phy_free_ctrl <= 32'd0;
+        else             phy_free_ctrl <= phy_free_bin;
+    end
+
+    // ---- ctrl 域：窗口测频 ----
+    reg [31:0] freq_win_cnt;
+    reg [31:0] phy_freq_1ms;
+    reg [31:0] phy_cnt_prev;
+    wire       freq_win_tick = (freq_win_cnt == (FREQ_WIN_CYCLES - 1));
+
+    always @(posedge clk125 or negedge rst_ctrl_n) begin
+        if (!rst_ctrl_n) begin
+            freq_win_cnt <= 32'd0;
+            phy_freq_1ms <= 32'd0;
+            phy_cnt_prev <= 32'd0;
+        end else if (freq_win_tick) begin
+            freq_win_cnt <= 32'd0;
+            phy_freq_1ms <= phy_free_ctrl - phy_cnt_prev;
+            phy_cnt_prev <= phy_free_ctrl;
+        end else begin
+            freq_win_cnt <= freq_win_cnt + 1'b1;
+        end
+    end
+
 
     // =========================================================================
     // 4. 控制域：EEPROM（AT24C02N）+ I2C 主机
@@ -740,8 +839,8 @@ module eth_top #(
     reg [7:0]  arg0, arg1, arg2, arg3;
     reg [2:0]  arg_cnt;
     reg [2:0]  arg_need;
-    reg [7:0]  lat0, lat1, lat2, lat3;
-    reg [2:0]  resp_n;
+    reg [7:0]  lat0, lat1, lat2, lat3, lat4, lat5, lat6, lat7;
+    reg [3:0]  resp_n;
     reg        resp_req;
 
     reg [15:0] bmsr_lat;       // 0x19 第一步读到的 BMSR
@@ -750,9 +849,9 @@ module eth_top #(
     reg        eep_uart_pending;
     reg        uart_is_16;     // 0x16 流程标记
 
-    reg [7:0]  resp [0:3];
-    reg [2:0]  resp_len;
-    reg [2:0]  resp_idx;
+    reg [7:0]  resp [0:7];
+    reg [3:0]  resp_len;
+    reg [3:0]  resp_idx;
     reg        resp_ack;
     reg [1:0]  snd_state;
 
@@ -791,7 +890,11 @@ module eth_top #(
             lat1             <= 8'd0;
             lat2             <= 8'd0;
             lat3             <= 8'd0;
-            resp_n           <= 3'd0;
+            lat4             <= 8'd0;
+            lat5             <= 8'd0;
+            lat6             <= 8'd0;
+            lat7             <= 8'd0;
+            resp_n           <= 4'd0;
             resp_req         <= 1'b0;
             clr_stats        <= 1'b0;
             smi_req_uart     <= 1'b0;
@@ -877,7 +980,7 @@ module eth_top #(
                             lat1     <= rx_frames[7:0];
                             lat2     <= crc_errors;
                             lat3     <= tx_frames;
-                            resp_n   <= 3'd4;
+                            resp_n   <= 4'd4;
                             resp_req <= 1'b1;
                             ustate   <= U_QUEUE;
                         end
@@ -885,7 +988,7 @@ module eth_top #(
                         8'h13: begin
                             clr_stats <= 1'b1;
                             lat0      <= 8'hAA;
-                            resp_n    <= 3'd1;
+                            resp_n    <= 4'd1;
                             resp_req  <= 1'b1;
                             ustate    <= U_QUEUE;
                         end
@@ -895,7 +998,7 @@ module eth_top #(
                                 reinit_skip <= 1'b0;
                                 reinit_req  <= 1'b1;
                                 lat0        <= 8'hAA;
-                                resp_n      <= 3'd1;
+                                resp_n      <= 4'd1;
                                 resp_req    <= 1'b1;
                                 ustate      <= U_QUEUE;
                             end
@@ -959,6 +1062,24 @@ module eth_top #(
                                 ustate <= U_LINK1;
                             end
                         end
+                        // ---- 诊断：phy_clk 1ms 窗口测频 + rx_valid 字节计数 ----
+                        //   回 8 字节：
+                        //     b0-b3 = phy_freq_1ms（最近 FREQ_WIN_CYCLES 个 clk125 内
+                        //             phy_clk 周期数：125MHz→≈125000，25MHz→≈25000）
+                        //     b4-b7 = rx_byte_cnt（累计 rx_valid 拍数，32 位饱和）
+                        8'h1A: begin
+                            lat0 <= phy_freq_1ms[31:24];
+                            lat1 <= phy_freq_1ms[23:16];
+                            lat2 <= phy_freq_1ms[15:8];
+                            lat3 <= phy_freq_1ms[7:0];
+                            lat4 <= rx_byte_ctrl[31:24];
+                            lat5 <= rx_byte_ctrl[23:16];
+                            lat6 <= rx_byte_ctrl[15:8];
+                            lat7 <= rx_byte_ctrl[7:0];
+                            resp_n   <= 4'd8;
+                            resp_req <= 1'b1;
+                            ustate   <= U_QUEUE;
+                        end
                         default: ustate <= U_CMD;
                     endcase
                 end
@@ -969,10 +1090,10 @@ module eth_top #(
                         if (ucmd == 8'h10) begin       // 读：回 2 字节（高在前）
                             lat0   <= md_rdata[15:8];
                             lat1   <= md_rdata[7:0];
-                            resp_n <= 3'd2;
+                            resp_n <= 4'd2;
                         end else begin                 // 写：回 0xAA
                             lat0   <= 8'hAA;
-                            resp_n <= 3'd1;
+                            resp_n <= 4'd1;
                         end
                         resp_req <= 1'b1;
                         ustate   <= U_QUEUE;
@@ -989,16 +1110,16 @@ module eth_top #(
                             reinit_skip    <= 1'b1;
                             reinit_req     <= 1'b1;
                             lat0           <= 8'hAA;
-                            resp_n         <= 3'd1;
+                            resp_n         <= 4'd1;
                         end else if (ucmd == 8'h15) begin
                             lat0   <= (eep_rdata == 8'h01) ? 8'h01 : 8'h00;
-                            resp_n <= 3'd1;
+                            resp_n <= 4'd1;
                         end else if (ucmd == 8'h17) begin
                             lat0   <= eep_rdata;
-                            resp_n <= 3'd1;
+                            resp_n <= 4'd1;
                         end else begin                 // 0x18：写
                             lat0   <= 8'hAA;
-                            resp_n <= 3'd1;
+                            resp_n <= 4'd1;
                         end
                         resp_req <= 1'b1;
                         ustate   <= U_QUEUE;
@@ -1022,7 +1143,7 @@ module eth_top #(
                         lat0 <= spd_1g_ctrl ? 8'h02 : 8'h00;      // bit1 = 1G
                         lat1 <= bmsr_lat[2] ? 8'h01 : 8'h00;      // link up
                         lat2 <= md_rdata[13] ? 8'h01 : 8'h00;     // full duplex
-                        resp_n   <= 3'd3;
+                        resp_n   <= 4'd3;
                         resp_req <= 1'b1;
                         ustate   <= U_QUEUE;
                     end
@@ -1048,8 +1169,12 @@ module eth_top #(
             resp[1]       <= 8'd0;
             resp[2]       <= 8'd0;
             resp[3]       <= 8'd0;
-            resp_len      <= 3'd0;
-            resp_idx      <= 3'd0;
+            resp[4]       <= 8'd0;
+            resp[5]       <= 8'd0;
+            resp[6]       <= 8'd0;
+            resp[7]       <= 8'd0;
+            resp_len      <= 4'd0;
+            resp_idx      <= 4'd0;
             resp_ack      <= 1'b0;
             snd_state     <= SD_IDLE;
             uart_tx_data  <= 8'd0;
@@ -1059,19 +1184,23 @@ module eth_top #(
             resp_ack      <= 1'b0;
 
             // 装载（发送器空闲时才装载）
-            if (resp_req && (resp_len == 3'd0) && (snd_state == SD_IDLE)) begin
+            if (resp_req && (resp_len == 4'd0) && (snd_state == SD_IDLE)) begin
                 resp[0]  <= lat0;
                 resp[1]  <= lat1;
                 resp[2]  <= lat2;
                 resp[3]  <= lat3;
+                resp[4]  <= lat4;
+                resp[5]  <= lat5;
+                resp[6]  <= lat6;
+                resp[7]  <= lat7;
                 resp_len <= resp_n;
-                resp_idx <= 3'd0;
+                resp_idx <= 4'd0;
                 resp_ack <= 1'b1;
             end
 
             case (snd_state)
                 SD_IDLE: begin
-                    if (resp_len != 3'd0) begin
+                    if (resp_len != 4'd0) begin
                         uart_tx_data  <= resp[resp_idx];
                         uart_tx_start <= 1'b1;
                         snd_state     <= SD_W1;
@@ -1083,12 +1212,12 @@ module eth_top #(
                         snd_state <= SD_NEXT;
                 end
                 SD_NEXT: begin
-                    if ((resp_idx + 3'd1) < resp_len) begin
+                    if ((resp_idx + 4'd1) < resp_len) begin
                         resp_idx  <= resp_idx + 1'b1;
                         snd_state <= SD_IDLE;
                     end else begin
-                        resp_idx  <= 3'd0;
-                        resp_len  <= 3'd0;
+                        resp_idx  <= 4'd0;
+                        resp_len  <= 4'd0;
                         snd_state <= SD_IDLE;
                     end
                 end
@@ -1111,10 +1240,12 @@ module eth_top #(
             led_cnt <= led_cnt - 1'b1;
     end
 
-    assign led[0]   = (led_cnt != 24'd0);       // 收帧闪烁
-    assign led[1]   = phy_ready_ctrl;           // PHY 初始化完成
-    assign led[2]   = (crc_errors != 8'd0);     // CRC 错误（常亮）
-    assign led[3]   = spd_1g_ctrl;              // 1G 速率指示
-    assign led[7:4] = 4'b0000;
+    // 板上 LED 是低电平点亮（与 06 例程一致），所以这里统一取反：
+    //   输出 0 = 灯亮，输出 1 = 灯灭
+    assign led[0]   = ~(led_cnt != 24'd0);      // 收帧闪烁（收到→亮）
+    assign led[1]   = ~phy_ready_ctrl;          // PHY 初始化完成（完成→亮）
+    assign led[2]   = ~(crc_errors != 8'd0);    // CRC 错误（有错→亮）
+    assign led[3]   = ~spd_1g_ctrl;             // 当前 1G（1G→亮）
+    assign led[7:4] = 4'b1111;                  // 未用，灭
 
 endmodule

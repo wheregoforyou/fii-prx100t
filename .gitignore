@@ -13,6 +13,7 @@
 *.xpr
 *.xpr.dep
 *.xpr.orig
+usage_statistics_webtalk.*
 .Xil/
 *.cache/
 *.runs/

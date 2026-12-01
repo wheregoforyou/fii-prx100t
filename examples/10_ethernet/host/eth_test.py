@@ -32,6 +32,7 @@ CMD_SET_SPEED    = 0x16   # 写速率设置
 CMD_EEPROM_READ  = 0x17   # 读 EEPROM 任意字节
 CMD_EEPROM_WRITE = 0x18   # 写 EEPROM 任意字节
 CMD_LINK_STATUS  = 0x19   # 读链路状态
+CMD_DIAG         = 0x1A   # 诊断计数器（phy_clk 频率 + RX 字节数）
 ACK           = 0xAA
 
 SPEED_100M = 0            # EEPROM[0] = 0x00
@@ -260,6 +261,30 @@ class EthTest:
         print(f"  链路: {st['speed']}  {'UP' if st['link_up'] else 'DOWN'}  "
               f"{'全双工' if st['full_duplex'] else '半双工'}")
         return st
+
+    def diag(self) -> dict:
+        """
+        读诊断计数器（1G 排查用）
+
+        phy_freq_1ms: 最近 1ms 内 phy_clk 的周期数
+                      ≈125000 → 125MHz 正常；≈25000 → 还停在 25MHz
+        rx_byte_cnt : 累计收到的有效字节数（0 = 根本没有数据进来）
+        """
+        r = self._uart(bytes([CMD_DIAG]), 8, timeout=3.0)
+        phy_freq = int.from_bytes(r[0:4], "big")
+        byte_cnt = int.from_bytes(r[4:8], "big")
+        mhz = phy_freq / 1000.0
+        print(f"  phy_clk : {phy_freq} 周期/ms  →  约 {mhz:.1f} MHz")
+        if phy_freq == 0:
+            print("            ⚠ phy_clk 完全没动 → 时钟或 BUFGMUX 有问题")
+        elif 110_000 <= phy_freq <= 140_000:
+            print("            ✅ 125MHz 正常")
+        elif 20_000 <= phy_freq <= 30_000:
+            print("            ❌ 还是 25MHz → BUFGMUX 没切过去")
+        else:
+            print("            ⚠ 频率异常")
+        print(f"  RX 字节 : {byte_cnt}  ('0' 表示 RGMII 侧一个字节都没收到)")
+        return {"phy_freq_1ms": phy_freq, "rx_byte_cnt": byte_cnt, "phy_mhz": mhz}
 
     # ── 收发帧 ───────────────────────────────────────────
     def send_frame(self, data: bytes) -> None:
@@ -547,6 +572,11 @@ def link_status():
     return _t.link_status()
 
 
+def diag():
+    """读诊断计数器（phy_clk 实际频率 / RX 字节数），1G 排查用"""
+    return _t.diag()
+
+
 def send_file(path: str) -> bytes:
     """从文件发一帧"""
     return _t.send_file(path)
@@ -604,6 +634,7 @@ SMI / 状态
   set_speed(1000)             设为 1000M 并写 EEPROM（掉电保存）
   set_speed(100)              设为 100M 并写 EEPROM
   link_status()               读链路状态（速率/UP/双工）
+  diag()                      诊断：phy_clk 实际频率 + RX 字节数（1G 排查）
   eeprom_read(addr)           读 EEPROM 任意字节
   eeprom_write(addr, val)     写 EEPROM 任意字节
 
@@ -646,6 +677,7 @@ def interactive(frame_path: str | None = None) -> int:
         "smi_read": smi_read, "smi_write": smi_write, "stats": stats,
         "clear_stats": clear_stats, "phy_reset": lambda: _t.phy_reset(),
         "get_speed": get_speed, "set_speed": set_speed, "link_status": link_status,
+        "diag": diag,
         "eeprom_read": eeprom_read, "eeprom_write": eeprom_write,
         "send_file": send_file, "send_hex": send_hex, "recv": recv,
         "check": check, "self_test": self_test, "hexdump": hexdump,

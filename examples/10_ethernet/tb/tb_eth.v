@@ -105,7 +105,8 @@ module tb_eth;
         .LED_CYCLES       (2000),
         .I2C_DIV          (8),          // SCL 半周期 64ns（仿真快）
         .EEPROM_WR_CYCLES (200),        // 写周期等待 1.6us
-        .CFG_DELAY_CYCLES (100)         // 页切换等待 0.8us
+        .CFG_DELAY_CYCLES (100),        // 页切换等待 0.8us
+        .FREQ_WIN_CYCLES  (1250)        // 0x1A 测频窗口：1250 clk = 10us（仿真缩短）
     ) u_dut (
         .sys_clk          (sys_clk),
         .uart_rxd         (uart_rxd),
@@ -422,6 +423,8 @@ module tb_eth;
     integer    smi_base;
 
     localparam integer BIT_NS = 8680;   // 115200bps 一个 bit（125MHz 下 1085 拍 = 8680ns）
+    localparam integer FREQ_WIN_CYCLES_SIM = 1250;   // 与 DUT 的 FREQ_WIN_CYCLES 保持一致
+    localparam integer FREQ_WIN_NS         = 10000;  // 1250 * 8ns = 10us
     localparam integer MAX_WAIT_US = 20000;
 
     // =========================================================================
@@ -733,6 +736,63 @@ module tb_eth;
             end
         end
     endtask
+    // =========================================================================
+    // 0x1A 诊断：读 phy_freq_1ms + rx_byte_cnt（8 字节应答）
+    // =========================================================================
+    task read_1a;
+        output [31:0] freq_o;
+        output [31:0] rx_o;
+        reg [7:0] t0, t1, t2, t3, t4, t5, t6, t7;
+        begin
+            fork
+                uart_send_byte(8'h1A);
+                begin
+                    uart_recv_byte(t0);
+                    uart_recv_byte(t1);
+                    uart_recv_byte(t2);
+                    uart_recv_byte(t3);
+                    uart_recv_byte(t4);
+                    uart_recv_byte(t5);
+                    uart_recv_byte(t6);
+                    uart_recv_byte(t7);
+                end
+            join
+            freq_o = {t0, t1, t2, t3};
+            rx_o   = {t4, t5, t6, t7};
+        end
+    endtask
+
+    // 0x1A 完整检查：频率 + rx 计数（含"发一帧后增量 = 线上字节数 + 1"）
+    task diag_1a_test;
+        input is_1g;
+        input check_rx_zero;
+        reg [31:0] f1, c1, f2, c2;
+        integer    exp_freq;
+        begin
+            #(2*FREQ_WIN_NS);                    // 等 2 个完整测频窗口
+            exp_freq = is_1g ? FREQ_WIN_CYCLES_SIM : (FREQ_WIN_CYCLES_SIM/5);
+            read_1a(f1, c1);
+            $display("  [0x1A] speed=%s phy_freq=%0d (expect ~%0d) rx_byte_cnt=%0d",
+                     is_1g ? "1G" : "100M", f1, exp_freq, c1);
+            chk("0x1A phy_freq matches phy_clk speed",
+                (f1 > (exp_freq*95/100)) && (f1 < (exp_freq*105/100)));
+            if (check_rx_zero)
+                chk("0x1A rx_byte_cnt == 0 before any frame", c1 == 32'd0);
+            else
+                chk("0x1A rx_byte_cnt > 0 after frames", c1 != 32'd0);
+
+            // 发一帧，验证 rx 计数增量（34 线上字节 + 1 个帧尾标记拍 = 35）
+            build_small_frame();
+            clear_tx_capture();
+            send_frame();
+            wait (tx_frame_end == 1'b1);
+            #2000;
+            read_1a(f2, c2);
+            $display("  [0x1A] after one frame: rx_byte_cnt=%0d (+%0d, expect +35)",
+                     c2, c2 - c1);
+            chk("0x1A rx_byte_cnt +35 after one 34B frame", (c2 - c1) == 32'd35);
+        end
+    endtask
 
     // =========================================================================
     // 主流程
@@ -921,6 +981,13 @@ module tb_eth;
             (smi_seq_find(smi_base, 5'h1C, 16'h3000) >= 0));
 
         // =====================================================================
+        // =====================================================================
+        // [10] UART 0x1A 诊断（速率 A）：phy_clk 频率 + rx_valid 字节计数
+        // =====================================================================
+        $display("");
+        $display("--- [10] UART 0x1A diagnostics at %s ---", cur_1g ? "1000M" : "100M");
+        diag_1a_test(cur_1g, 1'b1);
+
         // [10]~[15] 速率 A 完整反射检查
         // =====================================================================
         $display("");
@@ -972,6 +1039,13 @@ module tb_eth;
             rb0 === (cur_1g ? 8'h01 : 8'h00));
 
         // =====================================================================
+        // =====================================================================
+        // [18] UART 0x1A 诊断（速率 B）：phy_clk 频率 + rx_valid 字节计数
+        // =====================================================================
+        $display("");
+        $display("--- [18] UART 0x1A diagnostics at %s ---", cur_1g ? "1000M" : "100M");
+        diag_1a_test(cur_1g, 1'b1);   // 切速会复位 phy 域，计数器清 0
+
         // [18]~[23] 速率 B 完整反射检查
         // =====================================================================
         $display("");
