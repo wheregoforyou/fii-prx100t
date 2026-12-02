@@ -32,7 +32,7 @@
 | 18 | USB 直连 | FPGA_USB0/1 | ⬜ | `examples/18_usb` |
 | 19 | RISC-V 软核 | 内置 CPU + JTAG | ⬜ | `examples/19_riscv` |
 | 20 | PMOD / 扩展 IO | 4×PMOD + 16×2 | ⬜ | `examples/20_gpio` |
-| 21 | PCIe x4 | 金手指 + GTP + PCIe 硬核 | ⬜ | `examples/21_pcie` |
+| 21 | PCIe x4 | **母槽 P6**（与摄像头共线）；FPGA 仅 Endpoint，需转接板 | ⬜ | `examples/21_pcie` |
 | 22 | MIPI 摄像头 | 连接器 P6（CSI 2 时钟 + 8 lane） | ⬜ | `examples/22_mipi_cam` |
 
 ✅ 已完成　⬜ 未开始　🔧 进行中

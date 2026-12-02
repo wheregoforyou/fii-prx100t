@@ -96,12 +96,25 @@ examples/                  ← 每个功能一个独立示例
 
 | # | 功能 | 外设 | 接口 | 测什么 | 难度 |
 |:--:|---|---|---|---|:--:|
-| 21 | **PCIe** | PCIe x4 金手指（`PCIE_4LANE_EDGE`） | 4×GTP + 7 系列 PCIe 硬核 | 枚举（Gen1 x4）、BAR 读写、DMA | ★★★★★ |
+| 21 | **PCIe** | **x4 母槽 P6**（与 MIPI 摄像头共用引脚） | 4×GTP + PCIe 硬核（**仅 Endpoint**） | 需转接卡：枚举、BAR 读写、DMA | ★★★★★ |
 | 22 | **MIPI 摄像头** | 连接器 P6 | MIPI CSI（2 时钟 + 8 数据 lane）+ SPI 控制 | 上电配置、采集一帧 | ★★★★★ |
 
-> PCIe 可行性已验证：Vivado 2020.2 下给 `xc7a100tfgg676-2` 成功创建 `pcie_7x` IP
-> （Link_Speed 2.5 GT/s = Gen1），说明器件有 PCIe 硬核。
-> 注意：板子是**插到 PC 的 PCIe 插槽里当卡用**，不是主机。
+> **PCIe 的实际形态（2026-12-02 结合实物照片 + 原理图 + Vivado 查证）**：
+>
+> | 项 | 结论 | 依据 |
+> |---|---|---|
+> | 连接器 | **x4 母槽（receptacle）P6**，不是金手指 | 实物照片（丝印 CAMERA 旁）+ 原理图 A1~A32/B1~B32 |
+> | 引脚 | 64 脚 = PCIe x4 标准槽 | 原理图 P6 引脚表 |
+> | **共线** | 与 **MIPI 摄像头**信号共用同一连接器 | 同一批 `CAM1_*` / `PET*` / `PER*` 网络都落在 P6 |
+> | FPGA 能力 | PCIe 硬核**仅支持 Endpoint** | Vivado：`CONFIG.Device_Port_Type` 唯一可选值 `PCI_Express_Endpoint_device` |
+> | 速率 | Gen1 2.5 GT/s（硬核支持 Gen2） | `pcie_7x` IP 默认 Link_Speed |
+>
+> 由此推断：
+> - 板子**不能直接插进 PC 的 PCIe 插槽**（这是母槽）
+> - FPGA **只能当 Endpoint**，所以也**不能当主机**去驱动插进来的 PCIe 卡
+> - P6 的实际用途应该是 **FII 自家的摄像头模块/转接模块**（用卡的"金手指"插进这个母槽，
+>   同一批引脚按模式分别走 MIPI 或 PCIe）
+> - 想真正接 PC 测 PCIe，需要 **"母槽 → 金手指"的转接板**（FII 原厂件或自制）
 
 ### F. 扩展
 
