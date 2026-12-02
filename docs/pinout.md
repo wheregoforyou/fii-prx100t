@@ -216,14 +216,14 @@
 | P16 | `LED2` | LED |
 | N16 | `LED3` | LED |
 | N17 | `LED0` | LED |
-| R16 | `SEG_3V3_D5` | 数码管 / 按键复用 |
-| R17 | `SEG_3V3_D4` | 数码管 / 按键复用 |
+| R16 | `SEG_3V3_D5` | 数码管 SEG |
+| R17 | `SEG_3V3_D4` | 数码管 SEG |
 | P18 | `SPI_CS_N` | SPI Flash |
-| N18 | `SEG_3V3_D3` | 数码管 / 按键复用 |
-| K25 | `SEG_3V3_D2` | 数码管 / 按键复用 |
-| K26 | `SEG_PA` | 数码管 / 按键复用 |
-| M20 | `SEG_PB` | 数码管 / 按键复用 |
-| L20 | `SEG_PC` | 数码管 / 按键复用 |
+| N18 | `SEG_3V3_D3` | 数码管 SEG |
+| K25 | `SEG_3V3_D2` | 数码管 SEG |
+| K26 | `SEG_PA` | 数码管 SEG |
+| M20 | `SEG_PB` | 数码管 SEG |
+| L20 | `SEG_PC` | 数码管 SEG |
 | L24 | `CPU_TTDO` | RISC-V CPU JTAG |
 | L25 | `CPU_TSRST_N` | RISC-V CPU JTAG |
 | M24 | `CPU_TRST_N` | RISC-V CPU JTAG |
@@ -232,23 +232,23 @@
 | L23 | `CPU_TTMS` | RISC-V CPU JTAG |
 | M21 | `CPU_TTCK` | RISC-V CPU JTAG |
 | M22 | `SPI_SCLK` | SPI Flash |
-| N21 | `SEG_PD` | 数码管 / 按键复用 |
-| N22 | `SEG_PE` | 数码管 / 按键复用 |
+| N21 | `SEG_PD` | 数码管 SEG |
+| N22 | `SEG_PE` | 数码管 SEG |
 | P20 | `FPGA_USB0_LOW` | USB (FPGA 直连) |
-| P21 | `SEG_3V3_D0` | 数码管 / 按键复用 |
+| P21 | `SEG_3V3_D0` | 数码管 SEG |
 | N23 | `LED7` | LED |
 | N24 | `LED6` | LED |
 | P19 | `LED5` | LED |
 | N19 | `LED4` | LED |
-| P23 | `SEG_PG` | 数码管 / 按键复用 |
-| P24 | `SEG_DP` | 数码管 / 按键复用 |
+| P23 | `SEG_PG` | 数码管 SEG |
+| P24 | `SEG_DP` | 数码管 SEG |
 | R20 | `I2C_SCL` | I2C EEPROM (AT24C02) |
 | R21 | `I2C_SDA` | I2C EEPROM (AT24C02) |
-| R25 | `SEG_3V3_D1` | 数码管 / 按键复用 |
+| R25 | `SEG_3V3_D1` | 数码管 SEG |
 | P25 | `FPGA_USB0_FULL` | USB (FPGA 直连) |
 | N26 | `FPGA_USB0_P` | USB (FPGA 直连) |
 | M26 | `FPGA_USB0_N` | USB (FPGA 直连) |
-| T24 | `SEG_PF` | 数码管 / 按键复用 |
+| T24 | `SEG_PF` | 数码管 SEG |
 | T25 | `FPGA_USB1_FULL` | USB (FPGA 直连) |
 | R26 | `FPGA_USB1_P` | USB (FPGA 直连) |
 | P26 | `FPGA_USB1_N` | USB (FPGA 直连) |
@@ -383,7 +383,20 @@
 | 12 起 | DDR3 颗粒 / 其余外设 |
 
 ## 五、已知缺口 / 使用注意
-1. **按键 PB1–PB7**：第 4 页有按键电路，但其网络名未出现在 Bank 页的球号表中，本表未收录；用按键时请对第 4 页确认。
+1. **按键 KEY1~KEY7**（2026-12-02 从第 9 页 U70 引脚确认）：按键在**第 4 页**（PB1~PB7，TL3301EF100QG，另一端接 GND），经 22Ω 串阻 R82~R88 接到 FPGA：
+
+   | 按键 | FPGA 球 | 网络 |
+   |---|---|---|
+   | KEY1 | M4 | PB1 |
+   | KEY2 | L4 | PB2 |
+   | KEY3 | L5 | PB3 |
+   | KEY4 | K5 | PB4 |
+   | KEY5 | R1 | PB5 |
+   | KEY6 | P1 | PB6 |
+   | KEY7 | R7 | PB7 |
+
+   按下时拉到 GND → **低有效**，FPGA 侧需开上拉（`PULLUP`）。
+   注意：**按键与数码管是两套独立 IO，没有复用**（早前"数码管/按键复用"的说法有误，已更正）。
 2. **DDR3**（Bank13/34/35）未逐球收录——用 MIG IP 时不需要手工绑脚，需要时查第 7、9 页。
 3. 所有 3.3V Bank 的 `IOSTANDARD` 用 `LVCMOS33`；`sys_clk` 约束 `create_clock -period 20.000`。
 4. 球号只保证在封装里存在且与原理图网络对应；**电平/复位极性**请以原理图为准。

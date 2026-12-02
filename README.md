@@ -13,9 +13,9 @@
 | # | 功能 | 器件 / 接口 | 状态 | 示例目录 |
 |:--:|---|---|:--:|---|
 | 01 | LED | 8×LED（低有效） | ⬜ | `examples/01_led` |
-| 02 | 按键 | 7×KEY | ⬜ | `examples/02_key` |
+| 02 | 按键 | 7×KEY（KEY1~7=M4,L4,L5,K5,R1,P1,R7） | — | 纯 GPIO，不单独做示例 |
 | 03 | 数码管 | LG3661BH 共阳，6 位 | ✅ | `examples/03_seg` |
-| 04 | 拨码开关 | 8×SWITCH | ⬜ | `examples/04_switch` |
+| 04 | 拨码开关 | 8×SWITCH | — | 纯 GPIO，不单独做示例 |
 | 05 | UART | CP2102，115200 | ⬜ | `examples/05_uart` |
 | 06 | SPI Flash | N25Q128 (16 MB) | ✅ | `examples/06_spi_flash` |
 | 07 | I2C EEPROM | AT24C02，256B | ✅ | `examples/07_i2c_eeprom` |
