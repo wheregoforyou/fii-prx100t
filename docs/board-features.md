@@ -28,6 +28,21 @@ examples/                  ← 每个功能一个独立示例
 
 ## 二、板子能测的全部功能（功能清单）
 
+> ⚠️ **主框图（第 1 页）是通用宣传图，与实际详细原理图不完全一致**（2026-12-02 逐页核对 24 页原理图后确认）：
+>
+> | 模块 | 主框图 | 实际原理图 | 结论 |
+> |---|---|---|---|
+> | **SRAM (256K×2)** | ✅ 标注 | 无任何页面/芯片/网络 | **本板没有 SRAM** |
+> | **CAMERA** | ✅ 标注 | 无任何网络 | **本板没有摄像头接口** |
+> | TFT LCD | ✅ 标注 | 只有 `TFT_CS`/`TPEN_CS` 两根片选 | 数据走 GPIO 排针，需外接屏 |
+>
+> 判断依据：`FIICompany: XXX of` 提取出的 24 页功能名称为
+> Power / SEG_GPIO / Button_Led / I2C_UART / JTAG_OSC_FLASH / FPGA_Bank×3 /
+> FPGA 电源×2 / MGT / GND / ETHERNET / USB / USB_FPGA / SW / HDMI / PCIE /
+> USB_2_UART / AUDIO / AD_DA / DDR / DDR_Termination_Reg
+> —— **没有 SRAM、CAMERA、TFT 的独立页**。
+> 下文清单中已按实际原理图标注。
+
 依据：`FII_PRX100T_DDR_V1.1_SCH_2020_0515.pdf`（24 页）+ 已提取的引脚表。
 
 ### A. 基础人机（最简单，用来验板子活着）
@@ -55,7 +70,7 @@ examples/                  ← 每个功能一个独立示例
 |:--:|---|---|---|---|:--:|
 | 10 | 千兆以太网 | RTL8211 | RGMII + MDIO | 先读 PHY ID，再做 UDP 回环 | ★★★★★ |
 | 11 | HDMI 输入 | 板载接收芯片 | 并行视频 | 分辨率/时序检测、彩条 | ★★★★★ |
-| 12 | TFT LCD | 板载屏接口 | 并行/RGB | 显示色块/字符 | ★★★★ |
+| 12 | TFT LCD | 仅 2 根片选 | — | 原理图里只有 `TFT_CS`(H14) / `TPEN_CS`(G15)，**没有专用数据总线**；推断屏插在 GPIO 排针上共用 IO | ★★★★ |
 | 13 | 触摸屏 | TPEN 信号 | SPI/I2C | 坐标读取 | ★★★ |
 
 ### D. 模拟与音频

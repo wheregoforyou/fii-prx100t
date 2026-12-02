@@ -19,11 +19,11 @@
 | 05 | UART | CP2102，115200 | ⬜ | `examples/05_uart` |
 | 06 | SPI Flash | N25Q128 (16 MB) | ✅ | `examples/06_spi_flash` |
 | 07 | I2C EEPROM | AT24C02，256B | ✅ | `examples/07_i2c_eeprom` |
-| 08 | 异步 SRAM | 2 片 | ⬜ | `examples/08_sram` |
+| 08 | ~~异步 SRAM~~ | **本板不存在**（仅主框图标注） | — | — |
 | 09 | DDR3 | MIG | ⬜ | `examples/09_ddr3` |
 | 10 | 以太网 | RTL8211E / RGMII 100M | ✅ | `examples/10_ethernet` |
 | 11 | HDMI 输入 | 板载接收芯片 | ⬜ | `examples/11_hdmi_in` |
-| 12 | TFT LCD | 板载屏接口 | ⬜ | `examples/12_tft` |
+| 12 | TFT LCD | 仅 2 根片选，数据走 GPIO 排针 | ⬜ | `examples/12_tft` |
 | 13 | 触摸屏 | TPEN | ⬜ | `examples/13_touch` |
 | 14 | 音频 | codec / I2S | ⬜ | `examples/14_audio` |
 | 15 | AD/DA | 板载 AD、DA | ⬜ | `examples/15_adda` |
