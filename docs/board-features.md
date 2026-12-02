@@ -33,14 +33,17 @@ examples/                  ← 每个功能一个独立示例
 > | 模块 | 主框图 | 实际原理图 | 结论 |
 > |---|---|---|---|
 > | **SRAM (256K×2)** | ✅ 标注 | 无任何页面/芯片/网络 | **本板没有 SRAM** |
-> | **CAMERA** | ✅ 标注 | 无任何网络 | **本板没有摄像头接口** |
+> | **CAMERA** | ✅ 标注 | **有**：连接器 P6（MIPI CSI，2 组时钟 + 8 条数据 lane + SPI 控制） | 本板有 MIPI 摄像头接口（早前误判为"没有"，因网络名是 `CAM1_*` 而搜索用了 `CAM_`） |
 > | TFT LCD | ✅ 标注 | 只有 `TFT_CS`/`TPEN_CS` 两根片选 | 数据走 GPIO 排针，需外接屏 |
 >
 > 判断依据：`FIICompany: XXX of` 提取出的 24 页功能名称为
 > Power / SEG_GPIO / Button_Led / I2C_UART / JTAG_OSC_FLASH / FPGA_Bank×3 /
 > FPGA 电源×2 / MGT / GND / ETHERNET / USB / USB_FPGA / SW / HDMI / PCIE /
 > USB_2_UART / AUDIO / AD_DA / DDR / DDR_Termination_Reg
-> —— **没有 SRAM、CAMERA、TFT 的独立页**。
+> —— 没有 SRAM 的独立页（且全文无 SRAM 芯片）；CAMERA 无独立页但与 PCIe 同在第 19 页（连接器 P6）；TFT 无独立页（只有 2 根片选）。
+> **另外**：PCIe（第 19 页）和 MIPI 摄像头（第 19 页 P6）都是**真实存在**的，
+> 之前的清单漏掉了它们，本次已补入。
+>
 > 下文清单中已按实际原理图标注。
 
 依据：`FII_PRX100T_DDR_V1.1_SCH_2020_0515.pdf`（24 页）+ 已提取的引脚表。
@@ -88,6 +91,17 @@ examples/                  ← 每个功能一个独立示例
 | 17 | USB 键鼠 | CH9350 | UART | 读键值上报 | ★★★ |
 | 18 | USB 直连 | `FPGA_USB0/1_P/N` | USB PHY | 枚举/回环 | ★★★★★ |
 | 19 | RISC-V 软核 | 内置 CPU | JTAG + 存储 | 下载运行、串口打印 | ★★★★★ |
+
+### E-2. 高速串行 / 视频输入
+
+| # | 功能 | 外设 | 接口 | 测什么 | 难度 |
+|:--:|---|---|---|---|:--:|
+| 21 | **PCIe** | PCIe x4 金手指（`PCIE_4LANE_EDGE`） | 4×GTP + 7 系列 PCIe 硬核 | 枚举（Gen1 x4）、BAR 读写、DMA | ★★★★★ |
+| 22 | **MIPI 摄像头** | 连接器 P6 | MIPI CSI（2 时钟 + 8 数据 lane）+ SPI 控制 | 上电配置、采集一帧 | ★★★★★ |
+
+> PCIe 可行性已验证：Vivado 2020.2 下给 `xc7a100tfgg676-2` 成功创建 `pcie_7x` IP
+> （Link_Speed 2.5 GT/s = Gen1），说明器件有 PCIe 硬核。
+> 注意：板子是**插到 PC 的 PCIe 插槽里当卡用**，不是主机。
 
 ### F. 扩展
 
