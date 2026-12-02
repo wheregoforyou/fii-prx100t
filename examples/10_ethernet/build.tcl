@@ -24,7 +24,7 @@ fii_build \
         [file join $EXAMPLE_DIR rtl clk_gen.v]                \
         [file join $EXAMPLE_DIR rtl crc32_eth.v]              \
         [file join $EXAMPLE_DIR rtl mdio_master.v]            \
-        [file join $EXAMPLE_DIR rtl i2c_master.v]             \
+        [file join $REPO_ROOT rtl common i2c i2c_master.v]             \
         [file join $EXAMPLE_DIR rtl rgmii_rx.v]               \
         [file join $EXAMPLE_DIR rtl rgmii_tx.v]               \
         [file join $EXAMPLE_DIR rtl eth_rx.v]                 \

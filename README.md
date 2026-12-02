@@ -18,7 +18,7 @@
 | 04 | 拨码开关 | 8×SWITCH | ⬜ | `examples/04_switch` |
 | 05 | UART | CP2102，115200 | ⬜ | `examples/05_uart` |
 | 06 | SPI Flash | N25Q128 (16 MB) | ✅ | `examples/06_spi_flash` |
-| 07 | I2C EEPROM | AT24C02 | ⬜ | `examples/07_i2c_eeprom` |
+| 07 | I2C EEPROM | AT24C02，256B | ✅ | `examples/07_i2c_eeprom` |
 | 08 | 异步 SRAM | 2 片 | ⬜ | `examples/08_sram` |
 | 09 | DDR3 | MIG | ⬜ | `examples/09_ddr3` |
 | 10 | 以太网 | RTL8211E / RGMII 100M | ✅ | `examples/10_ethernet` |
@@ -48,7 +48,7 @@
 │   ├── pinout.md         FPGA 引脚表（150 条 ball↔net）
 │   ├── board-features.md 全部可测功能 + 仓库规划
 │   └── protocol/         各功能的串口/总线协议
-├── rtl/common/           跨示例复用的 RTL（UART / SPI / PLL）
+├── rtl/common/           跨示例复用的 RTL（UART / I2C / SPI / PLL）
 ├── script/               通用构建脚本
 │   └── vivado_common.tcl
 └── examples/             每个功能一个独立示例
