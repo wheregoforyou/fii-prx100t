@@ -14,7 +14,7 @@
 |:--:|---|---|:--:|---|
 | 01 | LED | 8×LED（低有效） | ⬜ | `examples/01_led` |
 | 02 | 按键 | 7×KEY | ⬜ | `examples/02_key` |
-| 03 | 数码管 | 6 位 7 段 | ⬜ | `examples/03_seg` |
+| 03 | 数码管 | LG3661BH 共阳，6 位 | ✅ | `examples/03_seg` |
 | 04 | 拨码开关 | 8×SWITCH | ⬜ | `examples/04_switch` |
 | 05 | UART | CP2102，115200 | ⬜ | `examples/05_uart` |
 | 06 | SPI Flash | N25Q128 (16 MB) | ✅ | `examples/06_spi_flash` |
